@@ -347,6 +347,13 @@ focus between them as well as changing the cursor mode.
   <img width="750" src="./textinputs/textinputs.gif" />
 </a>
 
+### Trees
+
+- The `tree-default` example shows the default look of the `tree` bubble. [Code](./tree-default/main.go)
+- The `tree-file-system` example shows a file browser with its own styles and icons. [Code](./tree-file-system/main.go)
+- The `tree-long` example shows a tree that's longer than the screen. [Code](./tree-long/main.go)
+- The `tree-toc` example shows a table of contents with page numbers. [Code](./tree-toc/main.go)
+
 ### Timer
 
 The `timer` example shows a simple timer built with Bubble Tea.
