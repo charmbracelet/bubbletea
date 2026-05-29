@@ -3,6 +3,7 @@ package tea
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"time"
@@ -78,7 +79,24 @@ func (p *Program) newCancelReader() (cancelreader.CancelReader, error) {
 	if in := p.shareInput(); in != nil {
 		return in.newReader(), nil
 	}
-	return uv.NewCancelReader(p.input) //nolint:wrapcheck
+	r, err := uv.NewCancelReader(p.input)
+	if err != nil && neverBlocks(p.input) {
+		// Linux can't wait for input on files such as /dev/null, but reads of
+		// them needn't be canceled. Hide that it's a file to read it as is.
+		return uv.NewCancelReader(struct{ io.Reader }{p.input}) //nolint:wrapcheck
+	}
+	return r, err //nolint:wrapcheck
+}
+
+// neverBlocks reports whether r is a file that always has input or is at its
+// end, unlike a terminal, a pipe or a socket.
+func neverBlocks(r io.Reader) bool {
+	f, ok := r.(*os.File)
+	if !ok || term.IsTerminal(f.Fd()) {
+		return false
+	}
+	info, err := f.Stat()
+	return err == nil && info.Mode()&(os.ModeNamedPipe|os.ModeSocket) == 0
 }
 
 // initInputReader (re)commences reading inputs.
