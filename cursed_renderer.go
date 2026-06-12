@@ -1040,6 +1040,14 @@ func (s *cursedRenderer) insertAbove(str string) error {
 		}
 	}
 
+	if s.profile != colorprofile.TrueColor {
+		// Views are downsampled when they're drawn, but this is written as is.
+		var conv strings.Builder
+		cw := colorprofile.Writer{Forward: &conv, Profile: s.profile}
+		_, _ = cw.WriteString(str) // writing to a strings.Builder cannot fail
+		str = conv.String()
+	}
+
 	var sb strings.Builder
 	w, h := s.cellbuf.Width(), s.cellbuf.Height()
 	_, y := s.scr.Position()
