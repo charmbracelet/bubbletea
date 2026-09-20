@@ -416,7 +416,9 @@ func (s *cursedRenderer) flushLocked(closing bool) (bool, error) {
 	held := frameArea
 	held.Max.Y = min(held.Max.Y, s.height)
 	if !s.starting && !closing && !s.pendingErase && !s.imgDirty && !s.keysOwed && s.lastView != nil && viewEquals(s.lastView, &view) && held == s.cellbuf.Bounds() {
-		// No changes, nothing to do.
+		// No visual changes, but OnMouse is a closure that can capture
+		// updated model state even when the drawn content is unchanged.
+		s.lastView.OnMouse = view.OnMouse
 		return false, nil
 	}
 
