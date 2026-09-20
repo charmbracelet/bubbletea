@@ -1067,11 +1067,17 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 				continue
 
 			case WindowSizeMsg:
+				p.width, p.height = msg.Width, msg.Height
 				p.renderer.resize(msg.Width, msg.Height)
 				p.imageResize(msg)
 
 			case windowSizeMsg:
-				go p.sendWindowSize(p.windowSize())
+				if p.ttyOutput == nil {
+					// There is no terminal to ask, so answer with the last size.
+					go p.Send(WindowSizeMsg{Width: p.width, Height: p.height})
+				} else {
+					go p.sendWindowSize(p.windowSize())
+				}
 
 			case requestCursorPosMsg:
 				p.executeQuery(ansi.RequestCursorPositionReport)
