@@ -1729,7 +1729,7 @@ func logPanic(r any, trace []byte, restoring bool) {
 	stack := strings.ReplaceAll(fmt.Sprintf("%s\n", trace), "\n", "\r\n")
 	fmt.Fprint(os.Stderr, stack)
 	if v, err := strconv.ParseBool(os.Getenv("TEA_DEBUG")); err == nil && v {
-		f, err := os.Create(fmt.Sprintf("bubbletea-panic-%d.log", time.Now().Unix()))
+		f, err := os.CreateTemp(".", fmt.Sprintf("bubbletea-panic-%d-*.log", time.Now().Unix()))
 		if err == nil {
 			defer f.Close()        //nolint:errcheck
 			fmt.Fprintln(f, rec)   //nolint:errcheck
