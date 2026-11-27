@@ -1907,5 +1907,9 @@ func (p *Program) stopRenderer(kill bool) {
 		p.keepWriteErr(err)
 	}
 
+	// Queued output, such as a [Raw] sent before [Quit] or [Exec], is meant for
+	// the program's screen: write it before the renderer leaves that.
+	p.keepWriteErr(p.flush())
+
 	p.keepWriteErr(p.renderer.close())
 }
