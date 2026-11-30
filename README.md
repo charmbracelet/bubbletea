@@ -1,5 +1,14 @@
 # Bubble Tea
 
+> [!WARNING]
+>
+> This module path is deprecated and will not receive further updates. Use
+> [`charm.land/bubbletea/v2`](https://pkg.go.dev/charm.land/bubbletea/v2) instead:
+>
+> ```bash
+> go get charm.land/bubbletea/v2@latest
+> ```
+
 <p>
     <picture>
       <source media="(prefers-color-scheme: light)" srcset="https://stuff.charm.sh/bubbletea/bubble-tea-v2-light.png" width="308">

@@ -1,3 +1,4 @@
+// Deprecated: use charm.land/bubbletea/v2 instead.
 module github.com/charmbracelet/bubbletea
 
 go 1.24.0
