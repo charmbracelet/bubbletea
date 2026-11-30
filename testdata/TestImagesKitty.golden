@@ -1,0 +1,15 @@
+draw:
+"\x1b[?25l\x1b_Gf=100,q=2,i=16777217,U=1,c=2,r=2,a=T;iVBORw0KGgoAAAANSUhEUgAAAAQAAAAICAIAAABRUclSAAAALElEQVR4nATAQQGAABAEIR7Tw23iRTO6xPdyHHkAyADIAMgAyADIAMgA+AcArfsCP+rb1TgAAAAASUVORK5CYII=\x1b\\\x1b[?2004h\x1b[>4;2m\x1b[>1u\x1b[?u\rab\x1b[38;5;1m\U0010eeee̅̅̍\U0010eeee̅̍̍\x1b[mefgh\r\nij\x1b[38;5;1m\U0010eeee̍̅̍\U0010eeee̍̍̍\x1b[mmnop\r\nqrstuvwx"
+
+unchanged:
+""
+
+move:
+"\r\x1b[2Aabcde\r\nijk\x1b[38;5;1m\U0010eeee̅̅̍\U0010eeee̅̍̍\x1b[mn\n\x1b[3D\x1b[38;5;1m\U0010eeee̍̅̍\U0010eeee̍̍̍\x1b[mv"
+
+remove:
+"\x1b_Gq=2,i=16777217,d=I,a=d\x1b\\\x1bM\x1b[3Dlmn\n\x1b[3Dtuv"
+
+resize:
+"\x1b_Gf=100,q=2,i=16777218,U=1,c=3,r=2,a=T;iVBORw0KGgoAAAANSUhEUgAAAAYAAAAICAYAAADaxo44AAAANElEQVR4nGJhYGj4b8/AwOAAxY4MDYwMDAwMLAzyDKjgIZhkYGFQgIkQkjiIS4KB6hKAAQDwqAaD7YM08gAAAABJRU5ErkJggg==\x1b\\\r\x1b[2Aab\x1b[38;5;2m\U0010eeee̅̅̍\U0010eeee̅̍̍\U0010eeee̅̎̍\x1b[mf\r\nij\x1b[38;5;2m\U0010eeee̍̅̍\U0010eeee̍̍̍\U0010eeee̍̎̍\x1b[mn"
+

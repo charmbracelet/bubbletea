@@ -1,0 +1,687 @@
+package tea
+
+import (
+	"bytes"
+	"encoding/base64"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
+	"math"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+
+	"github.com/charmbracelet/colorprofile"
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/ansi/iterm2"
+	"github.com/charmbracelet/x/ansi/kitty"
+	"github.com/charmbracelet/x/ansi/sixel"
+)
+
+// The cell size in pixels assumed until the terminal reports it.
+const (
+	defaultCellWidth  = 10
+	defaultCellHeight = 20
+)
+
+// imageCaps is what the renderer needs to know to draw images.
+type imageCaps struct {
+	// protocol is [ImageProtocolAuto] until the terminal has been checked.
+	// Until then, images are left blank.
+	protocol ImageProtocol
+
+	// cellW and cellH are the size of a cell in pixels.
+	cellW, cellH int
+
+	// tmux reports whether Kitty graphics must go through tmux passthrough.
+	tmux bool
+}
+
+// screenImage is an image of a frame, with what the renderer has sent to the
+// terminal for it.
+type screenImage struct {
+	img          image.Image
+	fit          Fit
+	cols, rows   int // the box size, in cells
+	cellW, cellH int // the cell size the canvas was made for
+
+	// vis are the visible cells of the box in screen coordinates, and off is
+	// the box-relative position of the first one.
+	vis uv.Rectangle
+	off image.Point
+
+	// canvas is the picture fitted into the box, and pic the part of the
+	// canvas the picture covers. Both are made when first needed.
+	canvas *image.NRGBA
+	pic    image.Rectangle
+
+	// id is the Kitty image ID, or zero when the image isn't uploaded.
+	id int
+
+	// For Sixel and iTerm2: seq draws the cells seqVis (box-relative), and
+	// drawnAt are the cells the image was last drawn at, if drawn.
+	seq     string
+	seqVis  image.Rectangle
+	drawn   bool
+	drawnAt uv.Rectangle
+}
+
+// imageCell marks a cell covered by an image that's drawn over the text,
+// with Sixel or iTerm2, or not drawn yet. It's a blank that differs from any
+// other blank, so the text renderer leaves it alone while the image is there
+// and writes over it once the image is gone.
+var imageCell = uv.Cell{Content: " ", Width: 1, Style: uv.Style{Attrs: uv.AttrConceal}}
+
+// overlay reports whether images are drawn over the text, rather than as
+// text, so they must be drawn again whenever the text under them is.
+func (c imageCaps) overlay() bool {
+	return c.protocol == ImageProtocolSixel || c.protocol == ImageProtocolITerm2
+}
+
+// setImageCaps implements renderer.
+func (s *cursedRenderer) setImageCaps(c imageCaps) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c.cellW <= 0 || c.cellH <= 0 {
+		c.cellW, c.cellH = defaultCellWidth, defaultCellHeight
+	}
+	if c != s.imgCaps {
+		s.imgCaps = c
+		s.imgDirty = true
+	}
+}
+
+// layoutImages matches the images of a view to the ones of the last frame,
+// so pictures the terminal already has are reused, and works out which cells
+// each one covers. top is the number of view rows above the screen. It
+// returns the images of the last frame that are gone.
+func (s *cursedRenderer) layoutImages(imgs []Image, top int) (gone []*screenImage) {
+	cw, ch := s.imgCaps.cellW, s.imgCaps.cellH
+	bounds := s.cellbuf.Bounds()
+	if s.spareRow {
+		bounds.Max.Y--
+	}
+	old := s.images
+	used := make([]bool, len(old))
+	s.images = nil
+	for _, im := range imgs {
+		if im.Image == nil {
+			continue
+		}
+		cols, rows := imageBox(im, cw, ch, s.width-im.X, s.height-im.Y)
+		if cols <= 0 || rows <= 0 {
+			continue
+		}
+		var e *screenImage
+		for i, o := range old {
+			if !used[i] && o.fit == im.Fit && o.cols == cols && o.rows == rows &&
+				o.cellW == cw && o.cellH == ch && sameImage(o.img, im.Image) {
+				used[i], e = true, o
+				break
+			}
+		}
+		if e == nil {
+			e = &screenImage{img: im.Image, fit: im.Fit, cols: cols, rows: rows, cellW: cw, cellH: ch}
+		}
+		box := uv.Rect(im.X, im.Y-top, cols, rows)
+		e.vis = box.Intersect(bounds)
+		e.off = e.vis.Min.Sub(box.Min)
+		s.images = append(s.images, e)
+	}
+	for i, o := range old {
+		if !used[i] {
+			gone = append(gone, o)
+		}
+	}
+	return gone
+}
+
+// sixelSpareRow reports whether an inline view of the given height needs a
+// blank row below it. A Sixel image on the last row of the screen scrolls
+// it, and the last row of an inline view may be the last row of the screen.
+// A view as tall as the screen has no room for it.
+func (s *cursedRenderer) sixelSpareRow(imgs []Image, height int) bool {
+	if s.imgCaps.protocol != ImageProtocolSixel || height >= s.height {
+		return false
+	}
+	for _, im := range imgs {
+		if im.Image == nil {
+			continue
+		}
+		cols, rows := imageBox(im, s.imgCaps.cellW, s.imgCaps.cellH, s.width-im.X, s.height-im.Y)
+		if im.Y < height && im.Y+rows >= height && im.X < s.width && im.X+cols > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// drawImageCells writes the cells covered by images into the screen buffer,
+// uploading Kitty images first. Before a switch between the main and alt
+// screens, it returns the sequence deleting the Kitty images of the screen
+// being left, to be written before the switch.
+func (s *cursedRenderer) drawImageCells(gone []*screenImage, switchScreen bool) (beforeSwitch string) {
+	if s.imgCaps.protocol == ImageProtocolKitty {
+		dels := s.kittyDeletes(gone, switchScreen)
+		if switchScreen {
+			beforeSwitch = dels
+		} else {
+			_, _ = s.scr.WriteString(dels)
+		}
+	}
+
+	for _, e := range s.images {
+		if e.vis.Empty() {
+			continue
+		}
+		switch s.imgCaps.protocol {
+		case ImageProtocolHalfBlocks:
+			s.drawHalfBlocks(e)
+		case ImageProtocolKitty:
+			if e.id == 0 {
+				s.kittyID++
+				e.id = kittyImageID(s.kittyBase, s.kittyID)
+				_, _ = s.scr.WriteString(kittyUpload(e.canvasFor(e.cellW, e.cellH), e.id, e.cols, e.rows, s.kittyWrap))
+			}
+			fg := ansi.IndexedColor(e.id & 0xff)
+			for y := e.vis.Min.Y; y < e.vis.Max.Y; y++ {
+				for x := e.vis.Min.X; x < e.vis.Max.X; x++ {
+					row, col := y-e.vis.Min.Y+e.off.Y, x-e.vis.Min.X+e.off.X
+					s.cellbuf.SetCell(x, y, &uv.Cell{
+						Content: string([]rune{
+							kitty.Placeholder,
+							kitty.Diacritic(row), kitty.Diacritic(col), kitty.Diacritic(e.id >> 24),
+						}),
+						Width: 1,
+						Style: uv.Style{Fg: fg},
+					})
+				}
+			}
+		default:
+			s.cellbuf.FillArea(&imageCell, e.vis)
+		}
+	}
+	return beforeSwitch
+}
+
+// kittyDeletes returns the sequence deleting the Kitty images that are gone.
+// Kitty keeps images for each screen, so before a switch between the main
+// and alt screens, it deletes all images, to upload them again to the new
+// screen. Inside tmux, the terminal stays on the screen tmux draws both of
+// the program's screens on, so the images stay too. tmux would also drop an
+// upload sent while it redraws the window after the switch.
+func (s *cursedRenderer) kittyDeletes(gone []*screenImage, switchScreen bool) string {
+	var dels strings.Builder
+	for _, e := range gone {
+		if e.id != 0 {
+			dels.WriteString(s.kittyWrap(kittyDelete(e.id)))
+		}
+	}
+	if switchScreen && !s.imgCaps.tmux {
+		for _, e := range s.images {
+			if e.id != 0 {
+				dels.WriteString(s.kittyWrap(kittyDelete(e.id)))
+				e.id = 0
+			}
+		}
+	}
+	return dels.String()
+}
+
+// drawImagesOver draws the Sixel and iTerm2 images that aren't on screen yet,
+// moved, or had text written over them. prev are the rows of the last frame
+// under drawn images, and erased reports whether the screen was cleared.
+func (s *cursedRenderer) drawImagesOver(gone []*screenImage, prev map[int]uv.Line, erased bool) {
+	if !s.imgCaps.overlay() {
+		return
+	}
+
+	// Cells a drawn image no longer covers get their text back, which may
+	// wipe part of an image under or over it.
+	var dirty []uv.Rectangle
+	for _, e := range gone {
+		if e.drawn {
+			dirty = append(dirty, e.drawnAt)
+		}
+	}
+	redraw := make([]bool, len(s.images))
+	for i, e := range s.images {
+		if e.drawn && e.drawnAt != e.vis {
+			dirty = append(dirty, e.drawnAt)
+		}
+		if e.vis.Empty() {
+			e.drawn = false
+			continue
+		}
+		if erased || !e.drawn || e.drawnAt != e.vis || s.textChangedUnder(e.vis, prev) {
+			redraw[i] = true
+			dirty = append(dirty, e.vis)
+		}
+	}
+	// Images overlapping one that's drawn again are drawn again too, so
+	// they stay stacked in order.
+	for more := true; more; {
+		more = false
+		for i, e := range s.images {
+			if !redraw[i] && !e.vis.Empty() && slices.ContainsFunc(dirty, e.vis.Overlaps) {
+				redraw[i], more = true, true
+				dirty = append(dirty, e.vis)
+			}
+		}
+	}
+
+	// Cells that stay covered keep the old pixels, which would show through
+	// the transparent parts of the new ones, so they're cleared first.
+	for i, e := range s.images {
+		if redraw[i] && !erased {
+			for y := e.vis.Min.Y; y < e.vis.Max.Y; y++ {
+				s.scr.MoveTo(e.vis.Min.X, y)
+				_, _ = s.scr.WriteString(ansi.EraseCharacter(e.vis.Dx()))
+			}
+		}
+	}
+
+	// A Sixel image on the last row of the screen scrolls it, so it's cut
+	// off there. Inline views shorter than the screen get a spare row below
+	// them instead, see sixelSpareRow.
+	bottom := min(s.cellbuf.Height(), s.height-1)
+	for i, e := range s.images {
+		if !redraw[i] {
+			continue
+		}
+		e.drawn, e.drawnAt = true, e.vis
+		draw := e.vis
+		if s.imgCaps.protocol == ImageProtocolSixel {
+			draw.Max.Y = min(draw.Max.Y, bottom)
+		}
+		if at, seq := e.overlaySeq(s.imgCaps.protocol, draw); seq != "" {
+			s.scr.MoveTo(at.X, at.Y)
+			_, _ = s.scr.WriteString(ansi.SaveCursor + seq + ansi.RestoreCursor)
+		}
+	}
+}
+
+// imageRows returns a copy of the rows of the screen buffer under images
+// drawn over the text. Call it before the next frame is drawn into the
+// buffer.
+func (s *cursedRenderer) imageRows() map[int]uv.Line {
+	if !s.imgCaps.overlay() {
+		return nil
+	}
+	rows := make(map[int]uv.Line)
+	for _, e := range s.images {
+		if !e.drawn {
+			continue
+		}
+		for y := e.drawnAt.Min.Y; y < e.drawnAt.Max.Y && y < len(s.cellbuf.Lines); y++ {
+			if _, ok := rows[y]; !ok {
+				rows[y] = append(uv.Line(nil), s.cellbuf.Lines[y]...)
+			}
+		}
+	}
+	return rows
+}
+
+// imageCellRows returns the rows the images of the last frame covered.
+func (s *cursedRenderer) imageCellRows() map[int]bool {
+	rows := make(map[int]bool)
+	for _, e := range s.images {
+		for y := e.vis.Min.Y; y < e.vis.Max.Y; y++ {
+			rows[y] = true
+		}
+	}
+	return rows
+}
+
+// textChangedUnder reports whether the text renderer may write into the
+// cells r on this frame. It writes the cells that changed on a row, may
+// shift the cells right of a change, and repaints whole rows holding cells
+// whose width terminals may disagree on.
+func (s *cursedRenderer) textChangedUnder(r uv.Rectangle, prev map[int]uv.Line) bool {
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		old, ok := prev[y]
+		if !ok || y >= len(s.cellbuf.Lines) {
+			return true
+		}
+		cur := s.cellbuf.Lines[y]
+		if len(old) != len(cur) || lineMayDrift(old) || lineMayDrift(cur) {
+			return true
+		}
+		for x := 0; x < r.Max.X && x < len(cur); x++ {
+			if !old[x].Equal(&cur[x]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// lineMayDrift reports whether a line holds a wide cell, or one whose width
+// depends on how it's measured. The text renderer repaints such lines
+// whenever it draws them.
+func lineMayDrift(line uv.Line) bool {
+	for i := range line {
+		c := &line[i]
+		if c.Width > 1 {
+			return true
+		}
+		if len(c.Content) > 1 && ansi.WcWidth.StringWidth(c.Content) != ansi.GraphemeWidth.StringWidth(c.Content) {
+			return true
+		}
+	}
+	return false
+}
+
+// clearImages removes all images from the screen and forgets them. It's used
+// when the renderer closes, before another program gets the terminal.
+func (s *cursedRenderer) clearImages() {
+	for _, e := range s.images {
+		if e.id != 0 {
+			_, _ = s.scr.WriteString(s.kittyWrap(kittyDelete(e.id)))
+		}
+		if s.lastView != nil && s.lastView.AltScreen {
+			// Leaving the alt screen takes the images with it.
+			continue
+		}
+		for y := e.vis.Min.Y; y < e.vis.Max.Y; y++ {
+			s.scr.MoveTo(e.vis.Min.X, y)
+			_, _ = s.scr.WriteString(ansi.EraseCharacter(e.vis.Dx()))
+		}
+	}
+	s.images = nil
+}
+
+// hasImagesOver reports whether images are drawn over the text.
+func (s *cursedRenderer) hasImagesOver() bool {
+	if !s.imgCaps.overlay() {
+		return false
+	}
+	for _, e := range s.images {
+		if e.drawn {
+			return true
+		}
+	}
+	return false
+}
+
+// drawHalfBlocks writes the cells of an image drawn with half blocks.
+func (s *cursedRenderer) drawHalfBlocks(e *screenImage) {
+	if s.profile <= colorprofile.Ascii {
+		// Without colors, half blocks would only show their shape.
+		s.cellbuf.FillArea(&uv.EmptyCell, e.vis)
+		return
+	}
+	canvas := e.canvasFor(1, 2)
+	for y := e.vis.Min.Y; y < e.vis.Max.Y; y++ {
+		for x := e.vis.Min.X; x < e.vis.Max.X; x++ {
+			cx, cy := x-e.vis.Min.X+e.off.X, 2*(y-e.vis.Min.Y+e.off.Y)
+			c := halfBlockCell(canvas.NRGBAAt(cx, cy), canvas.NRGBAAt(cx, cy+1))
+			s.cellbuf.SetCell(x, y, &c)
+		}
+	}
+}
+
+// halfBlockCell returns a cell showing two pixels, one above the other.
+func halfBlockCell(top, bottom color.NRGBA) uv.Cell {
+	const opaque = 0x80
+	t, b := top.A >= opaque, bottom.A >= opaque
+	top.A, bottom.A = 0xff, 0xff
+	switch {
+	case t && b:
+		return uv.Cell{Content: "▀", Width: 1, Style: uv.Style{Fg: top, Bg: bottom}}
+	case t:
+		return uv.Cell{Content: "▀", Width: 1, Style: uv.Style{Fg: top}}
+	case b:
+		return uv.Cell{Content: "▄", Width: 1, Style: uv.Style{Fg: bottom}}
+	default:
+		return uv.EmptyCell
+	}
+}
+
+// canvasFor returns the picture fitted into the box, with each cell px×py
+// canvas pixels.
+func (e *screenImage) canvasFor(px, py int) *image.NRGBA {
+	if e.canvas == nil || e.canvas.Rect.Dx() != e.cols*px || e.canvas.Rect.Dy() != e.rows*py {
+		e.canvas, e.pic = fitImage(e.img, e.fit, e.cols, e.rows, px, py, e.cellW, e.cellH)
+	}
+	return e.canvas
+}
+
+// overlaySeq returns the cell to draw the cells vis of a Sixel or iTerm2
+// image at, and the sequence drawing them.
+func (e *screenImage) overlaySeq(protocol ImageProtocol, vis uv.Rectangle) (image.Point, string) {
+	cw, ch := e.cellW, e.cellH
+	canvas := e.canvasFor(cw, ch)
+	rel := vis.Sub(e.vis.Min).Add(e.off) // the cells, relative to the box
+	px := image.Rect(rel.Min.X*cw, rel.Min.Y*ch, rel.Max.X*cw, rel.Max.Y*ch).Intersect(e.pic)
+
+	var cells image.Rectangle // box-relative cells the sequence covers
+	if protocol == ImageProtocolSixel {
+		// Terminals draw Sixel in bands of six pixels and make room for the
+		// whole last band, which scrolls the screen at its bottom.
+		px.Max.Y -= px.Dy() % 6
+		// The picture starts on a cell boundary, see fitImage.
+		cells.Min = image.Pt(px.Min.X/cw, px.Min.Y/ch)
+	} else {
+		// iTerm2 sizes images in cells, so the sequence covers whole cells.
+		cells = image.Rect(px.Min.X/cw, px.Min.Y/ch, ceilDiv(px.Max.X, cw), ceilDiv(px.Max.Y, ch))
+		px = image.Rect(cells.Min.X*cw, cells.Min.Y*ch, cells.Max.X*cw, cells.Max.Y*ch)
+	}
+	at := vis.Min.Add(cells.Min.Sub(rel.Min))
+	if px.Empty() {
+		return at, ""
+	}
+	if e.seq != "" && e.seqVis == px {
+		return at, e.seq
+	}
+
+	part := image.NewNRGBA(image.Rect(0, 0, px.Dx(), px.Dy()))
+	draw.Draw(part, part.Rect, canvas, px.Min, draw.Src)
+	var buf bytes.Buffer
+	if protocol == ImageProtocolSixel {
+		_ = new(sixel.Encoder).Encode(&buf, part)
+		e.seq = ansi.SixelGraphics(0, 1, 0, buf.Bytes())
+	} else {
+		_ = png.Encode(&buf, part)
+		e.seq = ansi.ITerm2(iterm2.File{
+			Inline:            true,
+			Size:              int64(buf.Len()),
+			Width:             iterm2.Cells(cells.Dx()),
+			Height:            iterm2.Cells(cells.Dy()),
+			IgnoreAspectRatio: true,
+			DoNotMoveCursor:   true,
+			Content:           []byte(base64.StdEncoding.EncodeToString(buf.Bytes())),
+		})
+	}
+	e.seqVis = px
+	return at, e.seq
+}
+
+// kittyWrap wraps a Kitty graphics sequence for tmux, if needed.
+func (s *cursedRenderer) kittyWrap(seq string) string {
+	if s.imgCaps.tmux {
+		return ansi.TmuxPassthrough(seq)
+	}
+	return seq
+}
+
+// kittyImageBase returns the most significant byte of the Kitty image IDs of
+// this process, which differs between processes so a program doesn't replace
+// the images of another one still on screen.
+func kittyImageBase() int {
+	return os.Getpid()%255 + 1
+}
+
+// kittyImageID returns the nth Kitty image ID. Unicode placeholders give the
+// low byte of an ID as a 256-color foreground and its high byte as a
+// diacritic, so the IDs use only those bytes.
+func kittyImageID(base, n int) int {
+	n--
+	return ((base+n/255)%255+1)<<24 | (n%255 + 1)
+}
+
+// kittyUpload returns the sequence sending a picture to the terminal and
+// placing it on the Unicode placeholders of a cols×rows box.
+func kittyUpload(canvas *image.NRGBA, id, cols, rows int, wrap func(string) string) string {
+	var buf bytes.Buffer
+	_ = kitty.EncodeGraphics(&buf, canvas, &kitty.Options{
+		Action:           kitty.TransmitAndPut,
+		ID:               id,
+		Quiet:            2,
+		Format:           kitty.PNG,
+		Transmission:     kitty.Direct,
+		VirtualPlacement: true,
+		Columns:          cols,
+		Rows:             rows,
+		Chunk:            true,
+		ChunkFormatter:   wrap,
+	})
+	return buf.String()
+}
+
+// kittyDelete returns the sequence deleting a Kitty image.
+func kittyDelete(id int) string {
+	o := kitty.Options{Action: kitty.Delete, Delete: kitty.DeleteID, DeleteResources: true, ID: id, Quiet: 2}
+	return ansi.KittyGraphics(nil, o.Options()...)
+}
+
+// sameImage reports whether a and b are the same picture. Pictures of
+// uncomparable types are never the same.
+func sameImage(a, b image.Image) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	t := reflect.TypeOf(a)
+	return t == reflect.TypeOf(b) && t.Comparable() && a == b
+}
+
+// imagesEqual reports whether two views have the same images.
+func imagesEqual(a, b []Image) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].X != b[i].X || a[i].Y != b[i].Y || a[i].Width != b[i].Width ||
+			a[i].Height != b[i].Height || a[i].Fit != b[i].Fit || !sameImage(a[i].Image, b[i].Image) {
+			return false
+		}
+	}
+	return true
+}
+
+// imageBox returns the size of an image's box in cells, for cells of cw×ch
+// pixels. maxW and maxH bound the natural size.
+func imageBox(im Image, cw, ch, maxW, maxH int) (cols, rows int) {
+	b := im.Image.Bounds()
+	pw, ph := b.Dx(), b.Dy()
+	if pw <= 0 || ph <= 0 {
+		return 0, 0
+	}
+	cols, rows = max(im.Width, 0), max(im.Height, 0)
+	switch {
+	case cols > 0 && rows > 0:
+	case cols > 0:
+		rows = max(1, roundDiv(cols*cw*ph, pw*ch))
+	case rows > 0:
+		cols = max(1, roundDiv(rows*ch*pw, ph*cw))
+	default:
+		scale := 1.0
+		if maxW > 0 {
+			scale = min(scale, float64(maxW*cw)/float64(pw))
+		}
+		if maxH > 0 {
+			scale = min(scale, float64(maxH*ch)/float64(ph))
+		}
+		cols = max(1, int(math.Round(float64(pw)*scale/float64(cw))))
+		rows = max(1, int(math.Round(float64(ph)*scale/float64(ch))))
+	}
+	return cols, rows
+}
+
+// fitImage draws src into a canvas for a cols×rows box, with each cell px×py
+// canvas pixels, as fit says. cw and ch are the size of a cell on screen,
+// which gives the shape of a canvas pixel. It returns the canvas and the part
+// of it the picture covers. A centered picture starts on a cell boundary, so
+// the parts of the box around it can be left out.
+func fitImage(src image.Image, fit Fit, cols, rows, px, py, cw, ch int) (*image.NRGBA, image.Rectangle) {
+	w, h := cols*px, rows*py
+	dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+	sb := src.Bounds()
+	sw, sh := float64(sb.Dx()), float64(sb.Dy())
+
+	// The picture's position and size in canvas pixels.
+	dx, dy, dw, dh := 0.0, 0.0, float64(w), float64(h)
+	if fit != FitStretch {
+		aspect := float64(cw*py) / float64(ch*px) // canvas pixel width / height
+		sx, sy := dw*aspect/sw, dh/sh
+		scale := min(sx, sy)
+		if fit == FitCover {
+			scale = max(sx, sy)
+		}
+		dw, dh = sw*scale/aspect, sh*scale
+		dx, dy = (float64(w)-dw)/2, (float64(h)-dh)/2
+		if dx > 0 {
+			dx = math.Floor(dx/float64(px)) * float64(px)
+		}
+		if dy > 0 {
+			dy = math.Floor(dy/float64(py)) * float64(py)
+		}
+	}
+	pic := image.Rect(int(math.Floor(dx)), int(math.Floor(dy)), int(math.Ceil(dx+dw)), int(math.Ceil(dy+dh))).Intersect(dst.Rect)
+
+	// Each canvas pixel is the average of up to 3×3 samples of the picture.
+	at := pixelReader(src)
+	fx, fy := sw/dw, sh/dh // picture pixels per canvas pixel
+	nx, ny := min(max(int(math.Ceil(fx)), 1), 3), min(max(int(math.Ceil(fy)), 1), 3)
+	for y := pic.Min.Y; y < pic.Max.Y; y++ {
+		for x := pic.Min.X; x < pic.Max.X; x++ {
+			var r, g, b, a, n uint64
+			for j := range ny {
+				sy := (float64(y) - dy + (float64(j)+0.5)/float64(ny)) * fy
+				if sy < 0 || sy >= sh {
+					continue
+				}
+				for i := range nx {
+					sx := (float64(x) - dx + (float64(i)+0.5)/float64(nx)) * fx
+					if sx < 0 || sx >= sw {
+						continue
+					}
+					c := at(sb.Min.X+int(sx), sb.Min.Y+int(sy))
+					r, g, b, a, n = r+uint64(c.R), g+uint64(c.G), b+uint64(c.B), a+uint64(c.A), n+1
+				}
+			}
+			if n == 0 || a == 0 {
+				continue
+			}
+			// Samples are premultiplied by alpha; canvas pixels aren't.
+			dst.SetNRGBA(x, y, color.NRGBA{
+				R: uint8(r * 0xff / a), //nolint:gosec // at most 0xff
+				G: uint8(g * 0xff / a), //nolint:gosec // at most 0xff
+				B: uint8(b * 0xff / a), //nolint:gosec // at most 0xff
+				A: uint8(a / n >> 8),   //nolint:gosec // at most 0xff
+			})
+		}
+	}
+	return dst, pic
+}
+
+// pixelReader returns a function reading the pixels of img.
+func pixelReader(img image.Image) func(x, y int) color.RGBA64 {
+	if img, ok := img.(image.RGBA64Image); ok {
+		return img.RGBA64At
+	}
+	return func(x, y int) color.RGBA64 {
+		return color.RGBA64Model.Convert(img.At(x, y)).(color.RGBA64) //nolint:forcetypeassert // the model returns RGBA64
+	}
+}
+
+func roundDiv(a, b int) int {
+	return (2*a + b) / (2 * b)
+}
+
+func ceilDiv(a, b int) int {
+	return (a + b - 1) / b
+}

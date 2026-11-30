@@ -1,0 +1,9 @@
+left and top:
+"\x1b[?25l\x1b_Gf=100,q=2,i=16777217,U=1,c=4,r=4,a=T;iVBORw0KGgoAAAANSUhEUgAAAAgAAAAQCAIAAACk6KkqAAAAIUlEQVR4nGJhYGiQZ2BQwEAsDPwMWAELgwCMOSpBdQnAAAacAo+3kObFAAAAAElFTkSuQmCC\x1b\\\x1b[?2004h\x1b[>4;2m\x1b[>1u\x1b[?u\r\x1b[38;5;1m\U0010eeee̍̍̍\U0010eeee̍̎̍\U0010eeee̍̐̍\x1b[mdefgh\r\n\x1b[38;5;1m\U0010eeee̎̍̍\U0010eeee̎̎̍\U0010eeee̎̐̍\x1b[mlmnop\r\n\x1b[38;5;1m\U0010eeee̐̍̍\U0010eeee̐̎̍\U0010eeee̐̐̍\x1b[mtuvwx"
+
+right and bottom of the view:
+"\r\x1b[2Aabc\r\nijk\x1b[5C\x1b[38;5;1m\U0010eeee̅̅̍\U0010eeee̅̍̍\x1b[m\r\nqrs\x1b[5C\x1b[38;5;1m\U0010eeee̍̅̍\U0010eeee̍̍̍\x1b[m\r"
+
+outside:
+"\x1bM\x1b[8C\x1b[K\n\x1b[K"
+
