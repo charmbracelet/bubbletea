@@ -21,6 +21,10 @@ a high-performance cell-based renderer, built-in color downsampling,
 declarative views, high-fidelity keyboard and mouse handling, native clipboard
 support, and more.
 
+```bash
+go get charm.land/bubbletea/v2@latest
+```
+
 To get started, see the tutorial below, the [examples][examples], the
 [docs][docs], and some common [resources](#libraries-we-use-with-bubble-tea).
 
