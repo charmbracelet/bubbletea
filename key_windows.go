@@ -34,27 +34,7 @@ func readConInputs(ctx context.Context, msgsch chan<- Msg, con *conInputReader) 
 			var msgs []Msg
 			switch e := event.Unwrap().(type) {
 			case coninput.KeyEventRecord:
-				if !e.KeyDown || e.VirtualKeyCode == coninput.VK_SHIFT {
-					continue
-				}
-
-				for i := 0; i < int(e.RepeatCount); i++ {
-					eventKeyType := keyType(e)
-					var runes []rune
-
-					// Add the character only if the key type is an actual character and not a control sequence.
-					// This mimics the behavior in readAnsiInputs where the character is also removed.
-					// We don't need to handle KeySpace here. See the comment in keyType().
-					if eventKeyType == KeyRunes {
-						runes = []rune{e.Char}
-					}
-
-					msgs = append(msgs, KeyMsg{
-						Type:  eventKeyType,
-						Runes: runes,
-						Alt:   e.ControlKeyState.Contains(coninput.LEFT_ALT_PRESSED | coninput.RIGHT_ALT_PRESSED),
-					})
-				}
+				msgs = append(msgs, keyEventMsgs(e)...)
 			case coninput.WindowBufferSizeEventRecord:
 				if e != ws {
 					ws = e
@@ -89,6 +69,46 @@ func readConInputs(ctx context.Context, msgsch chan<- Msg, con *conInputReader) 
 			}
 		}
 	}
+}
+
+func keyEventMsgs(e coninput.KeyEventRecord) []Msg {
+	if !e.KeyDown {
+		return nil
+	}
+	switch e.VirtualKeyCode {
+	case coninput.VK_SHIFT,
+		coninput.VK_LSHIFT,
+		coninput.VK_RSHIFT,
+		coninput.VK_CONTROL,
+		coninput.VK_LCONTROL,
+		coninput.VK_RCONTROL,
+		coninput.VK_MENU,
+		coninput.VK_LMENU,
+		coninput.VK_RMENU,
+		coninput.VK_LWIN,
+		coninput.VK_RWIN:
+		return nil
+	}
+
+	var msgs []Msg
+	for i := 0; i < int(e.RepeatCount); i++ {
+		eventKeyType := keyType(e)
+		var runes []rune
+
+		// Add the character only if the key type is an actual character and not a control sequence.
+		// This mimics the behavior in readAnsiInputs where the character is also removed.
+		// We don't need to handle KeySpace here. See the comment in keyType().
+		if eventKeyType == KeyRunes {
+			runes = []rune{e.Char}
+		}
+
+		msgs = append(msgs, KeyMsg{
+			Type:  eventKeyType,
+			Runes: runes,
+			Alt:   e.ControlKeyState.Contains(coninput.LEFT_ALT_PRESSED | coninput.RIGHT_ALT_PRESSED),
+		})
+	}
+	return msgs
 }
 
 // Peek for new input in a tight loop and then read the input.
