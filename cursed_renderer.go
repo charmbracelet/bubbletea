@@ -46,15 +46,15 @@ type cursedRenderer struct {
 	// each one is independent ([uv.IndependentLine]): drawn on its own then,
 	// a row comes out as it does in the whole frame, so only the rows that
 	// changed are drawn again.
-	rows      []string
-	checked   bool
-	failed    int            // the row that failed the check, -1 for none
-	imgCaps   imageCaps      // how images are drawn
-	images    []*screenImage // the images of the last frame
-	imgDirty  bool           // images must be drawn again, e.g. their caps changed
-	kittyBase int            // the high byte of Kitty image IDs, see [kittyImageBase]
-	kittyID   int            // the number of Kitty images uploaded so far
-	spareRow  bool           // the frame has a blank row below the view, see [cursedRenderer.sixelSpareRow]
+	rows     []string
+	checked  bool
+	failed   int            // the row that failed the check, -1 for none
+	imgCaps  imageCaps      // how images are drawn
+	images   []*screenImage // the images of the last frame
+	imgDirty bool           // images must be drawn again, e.g. their caps changed
+	kittyHi  uint8          // the high byte of the last Kitty image ID, see [cursedRenderer.nextKittyID]
+	kittyLo  uint8          // the low byte of the last Kitty image ID
+	spareRow bool           // the frame has a blank row below the view, see [cursedRenderer.sixelSpareRow]
 }
 
 var _ renderer = &cursedRenderer{}
@@ -69,7 +69,7 @@ func newCursedRenderer(w io.Writer, env []string, width, height int) (s *cursedR
 	s.cellbuf = uv.NewScreenBuffer(s.width, s.height)
 	s.failed = -1
 	s.imgCaps = imageCaps{cellW: defaultCellWidth, cellH: defaultCellHeight}
-	s.kittyBase = kittyImageBase()
+	s.kittyHi = kittyImageBase()
 	reset(s)
 	return
 }

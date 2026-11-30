@@ -1,18 +1,18 @@
 draw:
-"\x1b[?25l\x1b[?2004h\x1b[>4;2m\x1b[>1u\x1b[?u\rab\x1b[8m  \x1b[mefgh\r\nij\x1b[8m  \x1b[mmnop\r\nqrstuvwx\x1b[2A\x1b[6D\x1b7\x1b]1337;File=size=101;width=2;height=2;preserveAspectRatio=0;inline=1;doNotMoveCursor=1:iVBORw0KGgoAAAANSUhEUgAAAAQAAAAICAIAAABRUclSAAAALElEQVR4nATAQQGAABAEIR7Tw23iRTO6xPdyHHkAyADIAMgAyADIAMgA+AcArfsCP+rb1TgAAAAASUVORK5CYII=\a\x1b8"
+"\x1b[?25l\x1b[?2004h\x1b[>4;2m\x1b[>1u\x1b[?u\rab\x1b[8m  \x1b[mefgh\r\nij\x1b[8m  \x1b[mmnop\r\nqrstuvwx\x1b[2A\x1b[6D\x1b7\x1b]1337;File=size=<n>;width=2;height=2;preserveAspectRatio=0;inline=1;doNotMoveCursor=1:<png>\a\x1b8"
 
 resize:
-"\r\x1b[Jab\x1b[8m  \x1b[mefgh\r\nij\x1b[8m  \x1b[mmnop\r\nqrstuvwx\r\x1b[2A\x1b[2C\x1b7\x1b]1337;File=size=101;width=2;height=2;preserveAspectRatio=0;inline=1;doNotMoveCursor=1:iVBORw0KGgoAAAANSUhEUgAAAAQAAAAICAIAAABRUclSAAAALElEQVR4nATAQQGAABAEIR7Tw23iRTO6xPdyHHkAyADIAMgAyADIAMgA+AcArfsCP+rb1TgAAAAASUVORK5CYII=\a\x1b8"
+"\r\x1b[Jab\x1b[8m  \x1b[mefgh\r\nij\x1b[8m  \x1b[mmnop\r\nqrstuvwx\r\x1b[2A\x1b[2C\x1b7\x1b]1337;File=size=<n>;width=2;height=2;preserveAspectRatio=0;inline=1;doNotMoveCursor=1:<png>\a\x1b8"
 
 alt screen:
-"\x1b[>4m\x1b[<1u\x1b[?1049h\x1b[?25l\x1b[>4;2m\x1b[>1u\x1b[?u\x1b[H\x1b[2Jab\x1b[8m  \x1b[mefgh\r\nij\x1b[8m  \x1b[mmnop\r\nqrstuvwx\x1b[1;3H\x1b7\x1b]1337;File=size=101;width=2;height=2;preserveAspectRatio=0;inline=1;doNotMoveCursor=1:iVBORw0KGgoAAAANSUhEUgAAAAQAAAAICAIAAABRUclSAAAALElEQVR4nATAQQGAABAEIR7Tw23iRTO6xPdyHHkAyADIAMgAyADIAMgA+AcArfsCP+rb1TgAAAAASUVORK5CYII=\a\x1b8"
+"\x1b[>4m\x1b[<1u\x1b[?1049h\x1b[?25l\x1b[>4;2m\x1b[>1u\x1b[?u\x1b[H\x1b[2Jab\x1b[8m  \x1b[mefgh\r\nij\x1b[8m  \x1b[mmnop\r\nqrstuvwx\x1b[1;3H\x1b7\x1b]1337;File=size=<n>;width=2;height=2;preserveAspectRatio=0;inline=1;doNotMoveCursor=1:<png>\a\x1b8"
 
 main screen:
-"\x1b[>4m\x1b[<1u\x1b[?1049l\x1b[?25l\x1b[>4;2m\x1b[>1u\x1b[?u\r\x1b[Jab\x1b[8m  \x1b[mefgh\r\nij\x1b[8m  \x1b[mmnop\r\nqrstuvwx\x1b[2A\x1b[6D\x1b7\x1b]1337;File=size=101;width=2;height=2;preserveAspectRatio=0;inline=1;doNotMoveCursor=1:iVBORw0KGgoAAAANSUhEUgAAAAQAAAAICAIAAABRUclSAAAALElEQVR4nATAQQGAABAEIR7Tw23iRTO6xPdyHHkAyADIAMgAyADIAMgA+AcArfsCP+rb1TgAAAAASUVORK5CYII=\a\x1b8"
+"\x1b[>4m\x1b[<1u\x1b[?1049l\x1b[?25l\x1b[>4;2m\x1b[>1u\x1b[?u\r\x1b[Jab\x1b[8m  \x1b[mefgh\r\nij\x1b[8m  \x1b[mmnop\r\nqrstuvwx\x1b[2A\x1b[6D\x1b7\x1b]1337;File=size=<n>;width=2;height=2;preserveAspectRatio=0;inline=1;doNotMoveCursor=1:<png>\a\x1b8"
 
 close:
 "\x1b[>4m\x1b[<1u\x1b[2X\n\x1b[2X\r\n\x1b[J\x1b[?25h\x1b[?2004l"
 
 start:
-"\x1b[?25l\x1b[?2004h\x1b[>4;2m\x1b[>1u\x1b[2Aab\x1b[8m  \x1b[mefgh\r\nij\x1b[8m  \x1b[mmnop\r\nqrstuvwx\x1b[2A\x1b[6D\x1b7\x1b]1337;File=size=101;width=2;height=2;preserveAspectRatio=0;inline=1;doNotMoveCursor=1:iVBORw0KGgoAAAANSUhEUgAAAAQAAAAICAIAAABRUclSAAAALElEQVR4nATAQQGAABAEIR7Tw23iRTO6xPdyHHkAyADIAMgAyADIAMgA+AcArfsCP+rb1TgAAAAASUVORK5CYII=\a\x1b8"
+"\x1b[?25l\x1b[?2004h\x1b[>4;2m\x1b[>1u\x1b[2Aab\x1b[8m  \x1b[mefgh\r\nij\x1b[8m  \x1b[mmnop\r\nqrstuvwx\x1b[2A\x1b[6D\x1b7\x1b]1337;File=size=<n>;width=2;height=2;preserveAspectRatio=0;inline=1;doNotMoveCursor=1:<png>\a\x1b8"
 
