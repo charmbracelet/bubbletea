@@ -7,6 +7,19 @@
 // A tutorial is available at https://github.com/charmbracelet/bubbletea/tree/main/tutorials
 //
 // Example programs can be found at https://github.com/charmbracelet/bubbletea/tree/main/examples
+//
+// # WebAssembly
+//
+// Programs build for GOOS=js and GOOS=wasip1 with GOARCH=wasm. There, Bubble
+// Tea doesn't open a TTY or put the terminal in raw mode, and the window size
+// comes from COLUMNS and LINES (80x24 by default). There are no resize
+// signals, so the host should send a [WindowSizeMsg] when the size changes.
+//
+// When a wasip1 program runs in a real terminal, for example under wasmtime,
+// stdin stays in the terminal's line mode: keys are echoed and only arrive
+// after Enter. Put the terminal in raw mode around the runtime instead:
+//
+//	stty raw -echo; wasmtime app.wasm; stty sane
 package tea
 
 import (
@@ -1126,7 +1139,8 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 		p.input = nil
 	} else if p.input == nil {
 		p.input = os.Stdin
-		if !term.IsTerminal(os.Stdin.Fd()) {
+		// WebAssembly uses runtime-managed stdin without a TTY to open.
+		if ttySupported && !term.IsTerminal(os.Stdin.Fd()) {
 			ttyIn, ttyOut, err := OpenTTY()
 			if err != nil {
 				return p.initialModel, fmt.Errorf("bubbletea: error opening TTY: %w", err)
@@ -1178,6 +1192,10 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 		}
 
 		width, height = p.fallbackDimensions(w, h)
+	} else if !ttySupported {
+		// WebAssembly has no terminal to query, so fall back to
+		// COLUMNS/LINES or the defaults. Elsewhere non-TTY output keeps 0x0.
+		width, height = p.fallbackDimensions(width, height)
 	}
 
 	p.width, p.height = width, height
