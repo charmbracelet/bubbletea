@@ -1,0 +1,9 @@
+left and top:
+"\x1b[?25l\x1b[?2004h\x1b[>4;2m\x1b[>1u\x1b[?u\r\x1b[8m   \x1b[mdefgh\r\n\x1b[8m   \x1b[mlmnop\r\n\x1b[8m   \x1b[mtuvwx\r\x1b[2A\x1b7\x1bP0;1q<6×6 sixel>\x1b\\\x1b8"
+
+right and bottom of the view:
+"abc\r\nijklmnop\x1b[8m  \x1b[m\r\nqrstuvwx\x1b[8m  \x1b[m\r\x1bM\x1b[8C\x1b[2X\n\x1b[2X"
+
+outside:
+"\x1bM\x1b[K\n\x1b[K"
+

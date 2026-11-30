@@ -1,0 +1,662 @@
+package tea
+
+import (
+	"bytes"
+	"fmt"
+	"image"
+	"image/color"
+	"io"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/charmbracelet/colorprofile"
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/exp/golden"
+)
+
+// testPicture returns a w×h picture with a different color in each pixel.
+func testPicture(w, h int) *image.NRGBA {
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		for x := range w {
+			img.SetNRGBA(x, y, color.NRGBA{R: uint8(x * 255 / w), G: uint8(y * 255 / h), B: 0x80, A: 0xff})
+		}
+	}
+	return img
+}
+
+// imageTest drives a renderer with small cells, so sequences stay short.
+type imageTest struct {
+	t   *testing.T
+	r   *cursedRenderer
+	out bytes.Buffer
+	log bytes.Buffer
+}
+
+func newImageTest(t *testing.T, protocol ImageProtocol, width, height int) *imageTest {
+	t.Helper()
+	it := &imageTest{t: t}
+	it.r = newCursedRenderer(&it.out, []string{"TERM=xterm-256color"}, width, height)
+	it.r.setColorProfile(colorprofile.TrueColor)
+	it.r.kittyBase = 0
+	it.r.setImageCaps(imageCaps{protocol: protocol, cellW: 2, cellH: 4})
+	it.r.start()
+	return it
+}
+
+// frame renders v and returns what was written to the terminal.
+func (it *imageTest) frame(step string, v View) string {
+	it.t.Helper()
+	it.r.render(v)
+	if _, err := it.r.flush(false); err != nil {
+		it.t.Fatal(err)
+	}
+	return it.take(step)
+}
+
+// sixelData matches the data of a Sixel image, whose palette order isn't
+// stable.
+var sixelData = regexp.MustCompile(`(\x1bP0;1q)"1;1;(\d+);(\d+)[^\x1b]*`)
+
+// take returns what was written to the terminal since the last step, and
+// adds it to the log for the golden file.
+func (it *imageTest) take(step string) string {
+	s := it.out.String()
+	it.out.Reset()
+	fmt.Fprintf(&it.log, "%s:\n%q\n\n", step, sixelData.ReplaceAllString(s, "$1<$2×$3 sixel>"))
+	return s
+}
+
+func (it *imageTest) close(step string) string {
+	it.t.Helper()
+	if _, err := it.r.flush(true); err != nil {
+		it.t.Fatal(err)
+	}
+	if err := it.r.close(); err != nil {
+		it.t.Fatal(err)
+	}
+	return it.take(step)
+}
+
+func (it *imageTest) golden() {
+	it.t.Helper()
+	golden.RequireEqual(it.t, it.log.Bytes())
+}
+
+// imageView returns a view of three lines of text with pictures.
+func imageView(images ...Image) View {
+	v := NewView("abcdefgh\nijklmnop\nqrstuvwx")
+	v.Images = images
+	return v
+}
+
+func mustContain(t *testing.T, step, s string, want ...string) {
+	t.Helper()
+	for _, w := range want {
+		if !strings.Contains(s, w) {
+			t.Errorf("%s: output %q doesn't contain %q", step, s, w)
+		}
+	}
+}
+
+func mustNotContain(t *testing.T, step, s string, unwanted ...string) {
+	t.Helper()
+	for _, w := range unwanted {
+		if strings.Contains(s, w) {
+			t.Errorf("%s: output %q contains %q", step, s, w)
+		}
+	}
+}
+
+const (
+	kittyUploadSeq = "a=T" // followed by the base64 PNG
+	kittyDeleteSeq = "a=d"
+	sixelSeq       = "\x1bP0;1q"
+	iterm2Seq      = "\x1b]1337;File="
+)
+
+// The picture is sent once. Moving it only moves the placeholders, and
+// removing it deletes it.
+func TestImagesKitty(t *testing.T) {
+	t.Parallel()
+	pic := testPicture(4, 8)
+	it := newImageTest(t, ImageProtocolKitty, 10, 3)
+
+	s := it.frame("draw", imageView(Image{Image: pic, X: 2, Width: 2, Height: 2}))
+	mustContain(t, "draw", s, kittyUploadSeq+";iVBORw0KGgo", "U=1", "c=2,r=2", "\U0010EEEE")
+
+	if s := it.frame("unchanged", imageView(Image{Image: pic, X: 2, Width: 2, Height: 2})); s != "" {
+		t.Errorf("unchanged: wrote %q", s)
+	}
+
+	s = it.frame("move", imageView(Image{Image: pic, X: 3, Y: 1, Width: 2, Height: 2}))
+	mustContain(t, "move", s, "\U0010EEEE")
+	mustNotContain(t, "move", s, kittyUploadSeq, kittyDeleteSeq)
+
+	s = it.frame("remove", imageView())
+	mustContain(t, "remove", s, kittyDeleteSeq, "d=I")
+	mustNotContain(t, "remove", s, "\U0010EEEE")
+
+	s = it.frame("resize", imageView(Image{Image: pic, X: 2, Width: 3, Height: 2}))
+	mustContain(t, "resize", s, kittyUploadSeq, "c=3,r=2")
+	it.golden()
+}
+
+// Sixel and iTerm2 images are drawn over the text, so they're drawn again
+// only when they move or the text under them changes.
+func TestImagesOverText(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		protocol ImageProtocol
+		seq      string
+	}{
+		{ImageProtocolSixel, sixelSeq},
+		{ImageProtocolITerm2, iterm2Seq},
+	} {
+		t.Run(tt.protocol.String(), func(t *testing.T) {
+			t.Parallel()
+			pic := testPicture(4, 8)
+			img := Image{Image: pic, X: 2, Width: 2, Height: 2}
+			it := newImageTest(t, tt.protocol, 10, 3)
+
+			s := it.frame("draw", imageView(img))
+			mustContain(t, "draw", s, tt.seq)
+
+			if s := it.frame("unchanged", imageView(img)); s != "" {
+				t.Errorf("unchanged: wrote %q", s)
+			}
+
+			v := imageView(img)
+			v.Content = "abcdefgX\nijklmnop\nqrstuvwx"
+			s = it.frame("text changed right of the image", v)
+			mustNotContain(t, "text changed right of the image", s, tt.seq)
+
+			v.Content = "Xbcdefgx\nijklmnop\nqrstuvwx"
+			s = it.frame("text changed left of the image", v)
+			mustContain(t, "text changed left of the image", s, tt.seq)
+
+			v.Images = []Image{{Image: pic, X: 4, Width: 2, Height: 2}}
+			s = it.frame("move", v)
+			mustContain(t, "move", s, tt.seq)
+
+			v.Images = nil
+			s = it.frame("remove", v)
+			mustNotContain(t, "remove", s, tt.seq)
+			it.golden()
+		})
+	}
+}
+
+// Overlapping images: the later one is drawn over the earlier one, and an
+// image is drawn again when one over it goes away.
+func TestImagesOverlap(t *testing.T) {
+	t.Parallel()
+	a, b := testPicture(4, 8), testPicture(2, 4)
+	it := newImageTest(t, ImageProtocolSixel, 10, 3)
+
+	both := imageView(Image{Image: a, X: 1, Width: 2, Height: 2}, Image{Image: b, X: 2, Width: 2, Height: 2})
+	s := it.frame("draw", both)
+	if n := strings.Count(s, sixelSeq); n != 2 {
+		t.Errorf("draw: drew %d images, want 2", n)
+	}
+
+	s = it.frame("remove the top one", imageView(Image{Image: a, X: 1, Width: 2, Height: 2}))
+	if n := strings.Count(s, sixelSeq); n != 1 {
+		t.Errorf("remove the top one: drew %d images, want 1", n)
+	}
+	it.golden()
+}
+
+// Images are removed when the renderer closes, as it does on quit, suspend,
+// and exec, and come back when it starts again.
+func TestImagesCleanup(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		protocol ImageProtocol
+		seq      string
+	}{
+		{ImageProtocolKitty, kittyUploadSeq},
+		{ImageProtocolSixel, sixelSeq},
+		{ImageProtocolITerm2, iterm2Seq},
+		{ImageProtocolHalfBlocks, "▀"},
+	} {
+		t.Run(tt.protocol.String(), func(t *testing.T) {
+			t.Parallel()
+			pic := testPicture(4, 8)
+			v := imageView(Image{Image: pic, X: 2, Width: 2, Height: 2})
+			it := newImageTest(t, tt.protocol, 10, 3)
+			it.frame("draw", v)
+
+			// A resize erases the screen, so the images are drawn again.
+			it.r.resize(12, 3)
+			s := it.frame("resize", v)
+			if tt.protocol == ImageProtocolKitty {
+				// The terminal still has the picture.
+				mustContain(t, "resize", s, "\U0010EEEE")
+				mustNotContain(t, "resize", s, kittyUploadSeq)
+			} else {
+				mustContain(t, "resize", s, tt.seq)
+			}
+
+			// Switching screens: Kitty keeps images for each screen.
+			v.AltScreen = true
+			s = it.frame("alt screen", v)
+			mustContain(t, "alt screen", s, tt.seq)
+			if tt.protocol == ImageProtocolKitty {
+				del, sw := strings.Index(s, kittyDeleteSeq), strings.Index(s, "\x1b[?1049h")
+				if del < 0 || del > sw {
+					t.Errorf("alt screen: images not deleted before the switch: %q", s)
+				}
+			}
+			v.AltScreen = false
+			it.frame("main screen", v)
+
+			s = it.close("close")
+			mustContain(t, "close", s, "\x1b[2X")
+			if tt.protocol == ImageProtocolKitty {
+				mustContain(t, "close", s, kittyDeleteSeq)
+			}
+			mustNotContain(t, "close", s, tt.seq)
+
+			it.r.start()
+			s = it.frame("start", v)
+			mustContain(t, "start", s, tt.seq)
+			it.golden()
+		})
+	}
+}
+
+// Running a program in the terminal removes the images before it starts.
+func TestImagesClearView(t *testing.T) {
+	t.Parallel()
+	it := newImageTest(t, ImageProtocolKitty, 10, 3)
+	it.frame("draw", imageView(Image{Image: testPicture(4, 8), X: 2, Width: 2, Height: 2}))
+	it.r.clearView()
+	if _, err := it.r.flush(true); err != nil {
+		t.Fatal(err)
+	}
+	mustContain(t, "clear view", it.take("clear view"), kittyDeleteSeq)
+}
+
+// Images are cut off at the edges of the screen, and at the bottom of an
+// inline view.
+func TestImagesClip(t *testing.T) {
+	t.Parallel()
+	for _, protocol := range []ImageProtocol{ImageProtocolHalfBlocks, ImageProtocolKitty, ImageProtocolSixel, ImageProtocolITerm2} {
+		t.Run(protocol.String(), func(t *testing.T) {
+			t.Parallel()
+			pic := testPicture(8, 16)
+			it := newImageTest(t, protocol, 10, 3)
+			it.frame("left and top", imageView(Image{Image: pic, X: -1, Y: -1, Width: 4, Height: 4}))
+			it.frame("right and bottom of the view", imageView(Image{Image: pic, X: 8, Y: 1, Width: 4, Height: 4}))
+			it.frame("outside", imageView(Image{Image: pic, X: 20, Width: 4, Height: 4}))
+			it.golden()
+		})
+	}
+
+	// Only the visible cells get placeholders, naming the part of the
+	// picture they show.
+	it := newImageTest(t, ImageProtocolKitty, 10, 3)
+	it.r.render(imageView(Image{Image: testPicture(8, 16), X: -1, Y: -1, Width: 4, Height: 4}))
+	if _, err := it.r.flush(false); err != nil {
+		t.Fatal(err)
+	}
+	got := it.r.cellbuf.CellAt(0, 0).Content
+	want := string([]rune{'\U0010EEEE', '\u030D', '\u030D', '\u030D'}) // row 1, column 1, high byte 1
+	if got != want {
+		t.Errorf("top-left cell = %q, want %q", got, want)
+	}
+	if c := it.r.cellbuf.CellAt(3, 0); c.Content != "d" {
+		t.Errorf("cell right of the image = %q, want %q", c.Content, "d")
+	}
+}
+
+// Without graphics, images are drawn with half blocks of two colors.
+func TestImagesHalfBlocks(t *testing.T) {
+	t.Parallel()
+	pic := image.NewNRGBA(image.Rect(0, 0, 1, 2))
+	red, blue := color.NRGBA{R: 0xff, A: 0xff}, color.NRGBA{B: 0xff, A: 0xff}
+	pic.SetNRGBA(0, 0, red)
+	pic.SetNRGBA(0, 1, blue)
+
+	it := newImageTest(t, ImageProtocolHalfBlocks, 10, 3)
+	it.r.render(imageView(Image{Image: pic, X: 1, Y: 1, Width: 1, Height: 1}, Image{Image: pic, X: 3, Width: 1, Height: 1, Fit: FitStretch}))
+	if _, err := it.r.flush(false); err != nil {
+		t.Fatal(err)
+	}
+	c := it.r.cellbuf.CellAt(1, 1)
+	if c.Content != "▀" || !colorEqual(c.Style.Fg, red) || !colorEqual(c.Style.Bg, blue) {
+		t.Errorf("cell = %q fg %v bg %v, want ▀ red on blue", c.Content, c.Style.Fg, c.Style.Bg)
+	}
+	it.take("draw")
+	it.golden()
+
+	// Transparent halves show the terminal's background.
+	if c := halfBlockCell(color.NRGBA{}, blue); c.Content != "▄" || !colorEqual(c.Style.Fg, blue) || c.Style.Bg != nil {
+		t.Errorf("transparent top = %q fg %v bg %v, want ▄ blue", c.Content, c.Style.Fg, c.Style.Bg)
+	}
+	if c := halfBlockCell(color.NRGBA{}, color.NRGBA{}); c != uv.EmptyCell {
+		t.Errorf("transparent cell = %+v, want empty", c)
+	}
+}
+
+// Images aren't drawn until the terminal has been checked, but their cells
+// are kept free.
+func TestImagesBeforeCheck(t *testing.T) {
+	t.Parallel()
+	it := newImageTest(t, ImageProtocolAuto, 10, 3)
+	s := it.frame("draw", imageView(Image{Image: testPicture(4, 8), X: 2, Width: 2, Height: 2}))
+	mustNotContain(t, "draw", s, "cd", "kl")
+
+	it.r.setImageCaps(imageCaps{protocol: ImageProtocolSixel, cellW: 2, cellH: 4})
+	if _, err := it.r.flush(false); err != nil {
+		t.Fatal(err)
+	}
+	mustContain(t, "checked", it.take("checked"), sixelSeq)
+}
+
+func TestImageBox(t *testing.T) {
+	t.Parallel()
+	pic := testPicture(200, 100)
+	for _, tt := range []struct {
+		name       string
+		img        Image
+		maxW, maxH int
+		cols, rows int
+	}{
+		{"both set", Image{Width: 7, Height: 3}, 80, 24, 7, 3},
+		{"width set", Image{Width: 20}, 80, 24, 20, 5},
+		{"height set", Image{Height: 5}, 80, 24, 20, 5},
+		{"natural", Image{}, 80, 24, 20, 5},
+		{"natural, too wide", Image{}, 10, 24, 10, 3},
+		{"negative", Image{Width: -3}, 80, 24, 20, 5},
+	} {
+		tt.img.Image = pic
+		cols, rows := imageBox(tt.img, 10, 20, tt.maxW, tt.maxH)
+		if cols != tt.cols || rows != tt.rows {
+			t.Errorf("%s: box = %d×%d, want %d×%d", tt.name, cols, rows, tt.cols, tt.rows)
+		}
+	}
+}
+
+func TestFitImage(t *testing.T) {
+	t.Parallel()
+	pic := testPicture(20, 10) // twice as wide as tall
+	for _, tt := range []struct {
+		fit Fit
+		pic image.Rectangle
+	}{
+		// A 4×4-cell box of 10×20-pixel cells is 40×80 pixels. The picture
+		// is 40×20, one row tall, centered on a cell boundary.
+		{FitContain, image.Rect(0, 20, 40, 40)},
+		{FitCover, image.Rect(0, 0, 40, 80)},
+		{FitStretch, image.Rect(0, 0, 40, 80)},
+	} {
+		canvas, got := fitImage(pic, tt.fit, 4, 4, 10, 20, 10, 20)
+		if got != tt.pic {
+			t.Errorf("fit %d: picture at %v, want %v", tt.fit, got, tt.pic)
+		}
+		if a := canvas.NRGBAAt(0, 0).A; tt.fit == FitContain && a != 0 {
+			t.Errorf("fit %d: corner outside the picture has alpha %d", tt.fit, a)
+		}
+	}
+}
+
+func TestChooseImageProtocol(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name    string
+		env     []string
+		profile colorprofile.Profile
+		kitty   bool
+		sixel   bool
+		version string
+		want    ImageProtocol
+	}{
+		{"kitty", []string{"TERM=xterm-kitty"}, colorprofile.TrueColor, true, false, "kitty(0.40.0)", ImageProtocolKitty},
+		{"ghostty", []string{"TERM=xterm-ghostty"}, colorprofile.TrueColor, true, false, "ghostty 1.2.0", ImageProtocolKitty},
+		{"kitty without 256 colors", []string{"TERM=xterm-kitty"}, colorprofile.ANSI, true, false, "kitty(0.40.0)", ImageProtocolHalfBlocks},
+		{"kitty query only", []string{"TERM=xterm-256color"}, colorprofile.TrueColor, true, true, "Konsole", ImageProtocolSixel},
+		{"wezterm", []string{"TERM_PROGRAM=WezTerm"}, colorprofile.TrueColor, false, true, "WezTerm 20240203", ImageProtocolITerm2},
+		{"iterm2 over ssh", []string{"LC_TERMINAL=iTerm2"}, colorprofile.TrueColor, false, false, "", ImageProtocolITerm2},
+		{"foot", []string{"TERM=foot"}, colorprofile.TrueColor, false, true, "foot(1.20.0)", ImageProtocolSixel},
+		{"no graphics", []string{"TERM=xterm-256color"}, colorprofile.TrueColor, false, false, "", ImageProtocolHalfBlocks},
+		{"tmux in kitty", []string{"TERM=tmux-256color", "TMUX=/tmp/tmux"}, colorprofile.ANSI256, true, true, "kitty(0.40.0)", ImageProtocolKitty},
+		{"tmux with sixel", []string{"TERM=tmux-256color", "TMUX=/tmp/tmux"}, colorprofile.ANSI256, false, true, "", ImageProtocolSixel},
+		{"tmux in iterm2", []string{"TMUX=/tmp/tmux", "LC_TERMINAL=iTerm2"}, colorprofile.TrueColor, false, false, "", ImageProtocolHalfBlocks},
+		{"screen", []string{"TERM=screen", "STY=1.pts"}, colorprofile.TrueColor, true, true, "kitty(0.40.0)", ImageProtocolHalfBlocks},
+	} {
+		if got := chooseImageProtocol(tt.env, tt.profile, tt.kitty, tt.sixel, tt.version); got != tt.want {
+			t.Errorf("%s: got %s, want %s", tt.name, got, tt.want)
+		}
+	}
+}
+
+// imageTerminal answers the image support queries like a terminal would.
+type imageTerminal struct {
+	mu      sync.Mutex
+	out     bytes.Buffer
+	input   io.Writer
+	replies string
+	sent    bool
+}
+
+func (f *imageTerminal) Write(b []byte) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.out.Write(b)
+	if !f.sent && bytes.Contains(b, []byte("\x1b[16t")) {
+		f.sent = true
+		_, _ = io.WriteString(f.input, f.replies)
+	}
+	return len(b), nil
+}
+
+func (f *imageTerminal) String() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.out.String()
+}
+
+type imageSupportModel struct {
+	support chan ImageSupportMsg
+}
+
+func (m imageSupportModel) Init() Cmd { return nil }
+
+func (m imageSupportModel) Update(msg Msg) (Model, Cmd) {
+	if msg, ok := msg.(ImageSupportMsg); ok {
+		m.support <- msg
+		return m, Quit
+	}
+	return m, nil
+}
+
+func (m imageSupportModel) View() View {
+	return imageView(Image{Image: testPicture(4, 4), Width: 2, Height: 2})
+}
+
+// The first view with an image checks the terminal, and the answers pick how
+// images are drawn.
+func TestImageSupportQuery(t *testing.T) {
+	t.Parallel()
+	const (
+		kittyOK  = "\x1b_Gi=7577;OK\x1b\\"
+		cellSize = "\x1b[6;20;10t"
+	)
+	for _, tt := range []struct {
+		name    string
+		env     []string
+		replies string
+		want    ImageProtocol
+	}{
+		{"kitty", []string{"TERM=xterm-kitty"}, kittyOK + "\x1bP>|kitty(0.40.0)\x1b\\" + cellSize + "\x1b[?62;52c", ImageProtocolKitty},
+		{"sixel", []string{"TERM=foot"}, "\x1bP>|foot(1.20.0)\x1b\\" + cellSize + "\x1b[?62;4;22c", ImageProtocolSixel},
+		{"no graphics", []string{"TERM=xterm-256color"}, cellSize + "\x1b[?62;22c", ImageProtocolHalfBlocks},
+		// tmux answers first, then the terminal it runs in, through
+		// passthrough.
+		{"tmux in kitty", []string{"TERM=tmux-256color", "TMUX=/tmp/tmux"}, "\x1bP>|tmux 3.5\x1b\\" + cellSize + "\x1b[?1;2;4c" +
+			kittyOK + "\x1bP>|kitty(0.40.0)\x1b\\" + "\x1b[?62;52c", ImageProtocolKitty},
+		// Without passthrough, only tmux answers, and the check times out.
+		{"tmux without passthrough", []string{"TERM=tmux-256color", "TMUX=/tmp/tmux"}, cellSize + "\x1b[?1;2;4c", ImageProtocolSixel},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			pr, pw := io.Pipe()
+			defer func() { _ = pw.Close() }()
+			term := &imageTerminal{input: pw, replies: tt.replies}
+			m := imageSupportModel{support: make(chan ImageSupportMsg, 1)}
+			p := NewProgram(m,
+				WithContext(t.Context()),
+				WithInput(pr),
+				WithOutput(term),
+				WithEnvironment(tt.env),
+				WithColorProfile(colorprofile.TrueColor),
+				WithWindowSize(10, 3),
+				WithoutSignals(),
+			)
+			done := make(chan error, 1)
+			go func() {
+				_, err := p.Run()
+				done <- err
+			}()
+
+			select {
+			case msg := <-m.support:
+				if msg.Protocol != tt.want {
+					t.Errorf("protocol = %s, want %s", msg.Protocol, tt.want)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("no ImageSupportMsg; output %q", term.String())
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+
+			r := p.renderer.(*cursedRenderer) //nolint:forcetypeassert
+			r.mu.Lock()
+			caps := r.imgCaps
+			r.mu.Unlock()
+			if caps.protocol != tt.want || caps.cellW != 10 || caps.cellH != 20 {
+				t.Errorf("renderer caps = %+v, want %s with 10×20 cells", caps, tt.want)
+			}
+			if inTmux := strings.Contains(strings.Join(tt.env, " "), "TMUX="); caps.tmux != inTmux {
+				t.Errorf("renderer caps tmux = %v, want %v", caps.tmux, inTmux)
+			}
+		})
+	}
+}
+
+// With a protocol set, the terminal is only asked for its cell size.
+func TestImageProtocolOption(t *testing.T) {
+	t.Parallel()
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	term := &imageTerminal{input: pw, replies: "\x1b[6;20;10t\x1b[?62;22c"}
+	m := imageSupportModel{support: make(chan ImageSupportMsg, 1)}
+	p := NewProgram(m,
+		WithContext(t.Context()),
+		WithInput(pr),
+		WithOutput(term),
+		WithEnvironment([]string{"TERM=xterm-kitty"}),
+		WithWindowSize(10, 3),
+		WithoutSignals(),
+		WithImageProtocol(ImageProtocolSixel),
+	)
+	go func() { _, _ = p.Run() }()
+	select {
+	case msg := <-m.support:
+		if msg.Protocol != ImageProtocolSixel {
+			t.Errorf("protocol = %s, want Sixel", msg.Protocol)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no ImageSupportMsg")
+	}
+	p.Wait()
+	if out := term.String(); strings.Contains(out, "\x1b_G") {
+		t.Errorf("queried Kitty graphics support: %q", out)
+	}
+}
+
+// Without input the terminal can't answer, so images are drawn the way the
+// environment suggests right away.
+func TestImageSupportWithoutInput(t *testing.T) {
+	t.Parallel()
+	m := imageSupportModel{support: make(chan ImageSupportMsg, 1)}
+	var out bytes.Buffer
+	p := NewProgram(m,
+		WithContext(t.Context()),
+		WithInput(nil),
+		WithOutput(&out),
+		WithEnvironment([]string{"TERM=xterm-kitty"}),
+		WithColorProfile(colorprofile.TrueColor),
+		WithWindowSize(10, 3),
+		WithoutSignals(),
+	)
+	if _, err := p.Run(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case msg := <-m.support:
+		if msg.Protocol != ImageProtocolHalfBlocks {
+			t.Errorf("protocol = %s, want HalfBlocks", msg.Protocol)
+		}
+	default:
+		t.Fatal("no ImageSupportMsg")
+	}
+}
+
+// Images go out in the same synchronized update as the text, except Sixel
+// images inside tmux, which loses the ones that arrive during one.
+func TestImagesSynchronizedOutput(t *testing.T) {
+	t.Parallel()
+	for _, tmux := range []bool{false, true} {
+		it := newImageTest(t, ImageProtocolSixel, 10, 3)
+		it.r.setImageCaps(imageCaps{protocol: ImageProtocolSixel, cellW: 2, cellH: 4, tmux: tmux})
+		it.r.setSyncdUpdates(true)
+		s := it.frame("draw", imageView(Image{Image: testPicture(4, 8), X: 2, Width: 2, Height: 2}))
+		img, end := strings.Index(s, sixelSeq), strings.Index(s, "\x1b[?2026l")
+		if img < 0 || end < 0 || (img < end) == tmux {
+			t.Errorf("tmux %v: image at %d, end of the synchronized update at %d: %q", tmux, img, end, s)
+		}
+	}
+}
+
+// Inside tmux, Kitty images aren't uploaded again on a screen switch: the
+// terminal stays on tmux's screen.
+func TestImagesKittyTmuxScreenSwitch(t *testing.T) {
+	t.Parallel()
+	it := newImageTest(t, ImageProtocolKitty, 10, 3)
+	it.r.setImageCaps(imageCaps{protocol: ImageProtocolKitty, cellW: 2, cellH: 4, tmux: true})
+	v := imageView(Image{Image: testPicture(4, 8), X: 2, Width: 2, Height: 2})
+	mustContain(t, "draw", it.frame("draw", v), "\x1bPtmux;\x1b\x1b_G")
+	v.AltScreen = true
+	s := it.frame("alt screen", v)
+	mustContain(t, "alt screen", s, "\U0010EEEE")
+	mustNotContain(t, "alt screen", s, kittyUploadSeq, kittyDeleteSeq)
+}
+
+// A Sixel image on the last row of the screen scrolls it, so Sixel images
+// stay off that row: inline views get a spare row below them, and other
+// images are cut off.
+func TestImagesSixelLastRow(t *testing.T) {
+	t.Parallel()
+	img := Image{Image: testPicture(4, 8), Width: 2, Height: 4, Fit: FitStretch}
+
+	it := newImageTest(t, ImageProtocolSixel, 10, 4)
+	it.r.setImageCaps(imageCaps{protocol: ImageProtocolSixel, cellW: 2, cellH: 6})
+	v := imageView(img)
+	v.AltScreen = true
+	mustContain(t, "alt screen", it.frame("alt screen", v), `"1;1;4;18`) // 3 of 4 rows
+
+	it = newImageTest(t, ImageProtocolSixel, 10, 5)
+	it.r.setImageCaps(imageCaps{protocol: ImageProtocolSixel, cellW: 2, cellH: 6})
+	img.Y, img.Height = 1, 2
+	mustContain(t, "inline", it.frame("inline", imageView(img)), `"1;1;4;12`) // all of it
+	if h := it.r.cellbuf.Height(); h != 4 {
+		t.Errorf("inline view is %d rows tall, want 3 and a spare row", h)
+	}
+}

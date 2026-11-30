@@ -1,0 +1,18 @@
+draw:
+"\x1b[?25l\x1b_Gf=100,q=2,i=16777217,U=1,c=2,r=2,a=T;iVBORw0KGgoAAAANSUhEUgAAAAQAAAAICAIAAABRUclSAAAALElEQVR4nATAQQGAABAEIR7Tw23iRTO6xPdyHHkAyADIAMgAyADIAMgA+AcArfsCP+rb1TgAAAAASUVORK5CYII=\x1b\\\x1b[?2004h\x1b[>4;2m\x1b[>1u\x1b[?u\rab\x1b[38;5;1m\U0010eeee̅̅̍\U0010eeee̅̍̍\x1b[mefgh\r\nij\x1b[38;5;1m\U0010eeee̍̅̍\U0010eeee̍̍̍\x1b[mmnop\r\nqrstuvwx"
+
+resize:
+"\r\x1b[2A\x1b[Jab\x1b[38;5;1m\U0010eeee̅̅̍\U0010eeee̅̍̍\x1b[mefgh\r\nij\x1b[38;5;1m\U0010eeee̍̅̍\U0010eeee̍̍̍\x1b[mmnop\r\nqrstuvwx\r"
+
+alt screen:
+"\x1b_Gq=2,i=16777217,d=I,a=d\x1b\\\x1b[>4m\x1b[<1u\x1b[?1049h\x1b[?25l\x1b_Gf=100,q=2,i=16777218,U=1,c=2,r=2,a=T;iVBORw0KGgoAAAANSUhEUgAAAAQAAAAICAIAAABRUclSAAAALElEQVR4nATAQQGAABAEIR7Tw23iRTO6xPdyHHkAyADIAMgAyADIAMgA+AcArfsCP+rb1TgAAAAASUVORK5CYII=\x1b\\\x1b[>4;2m\x1b[>1u\x1b[?u\x1b[H\x1b[2Jab\x1b[38;5;2m\U0010eeee̅̅̍\U0010eeee̅̍̍\x1b[mefgh\r\nij\x1b[38;5;2m\U0010eeee̍̅̍\U0010eeee̍̍̍\x1b[mmnop\r\nqrstuvwx"
+
+main screen:
+"\x1b_Gq=2,i=16777218,d=I,a=d\x1b\\\x1b[>4m\x1b[<1u\x1b[?1049l\x1b[?25l\x1b_Gf=100,q=2,i=16777219,U=1,c=2,r=2,a=T;iVBORw0KGgoAAAANSUhEUgAAAAQAAAAICAIAAABRUclSAAAALElEQVR4nATAQQGAABAEIR7Tw23iRTO6xPdyHHkAyADIAMgAyADIAMgA+AcArfsCP+rb1TgAAAAASUVORK5CYII=\x1b\\\x1b[>4;2m\x1b[>1u\x1b[?u\x1b[2A\x1b[Jab\x1b[38;5;3m\U0010eeee̅̅̍\U0010eeee̅̍̍\x1b[mefgh\r\nij\x1b[38;5;3m\U0010eeee̍̅̍\U0010eeee̍̍̍\x1b[mmnop\r\nqrstuvwx"
+
+close:
+"\x1b[>4m\x1b[<1u\x1b_Gq=2,i=16777219,d=I,a=d\x1b\\\x1b[2A\x1b[6D\x1b[2X\n\x1b[2X\r\n\x1b[J\x1b[?25h\x1b[?2004l"
+
+start:
+"\x1b[?25l\x1b[?2004h\x1b[>4;2m\x1b[>1u\x1b_Gf=100,q=2,i=16777220,U=1,c=2,r=2,a=T;iVBORw0KGgoAAAANSUhEUgAAAAQAAAAICAIAAABRUclSAAAALElEQVR4nATAQQGAABAEIR7Tw23iRTO6xPdyHHkAyADIAMgAyADIAMgA+AcArfsCP+rb1TgAAAAASUVORK5CYII=\x1b\\\x1b[2Aab\x1b[38;5;4m\U0010eeee̅̅̍\U0010eeee̅̍̍\x1b[mefgh\r\nij\x1b[38;5;4m\U0010eeee̍̅̍\U0010eeee̍̍̍\x1b[mmnop\r\nqrstuvwx"
+

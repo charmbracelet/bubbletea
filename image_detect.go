@@ -1,0 +1,243 @@
+package tea
+
+import (
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/colorprofile"
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/ansi/kitty"
+)
+
+// kittyQueryID is the image ID of the Kitty graphics query. The reply
+// carries it, so it tells our reply apart from others.
+const kittyQueryID = 7577
+
+// imageQueryTimeout is how long to wait for the terminal to answer the image
+// support queries. Terminals answer the primary device attributes query last,
+// so this is only reached when that answer doesn't come, e.g. through tmux
+// without passthrough.
+const imageQueryTimeout = time.Second
+
+type imageQueryState int
+
+const (
+	imageQueryIdle imageQueryState = iota
+	imageQueryRunning
+	imageQueryDone
+)
+
+// imageQuery is the check of how the terminal draws images. It's only used
+// from the program's event loop.
+type imageQuery struct {
+	state    imageQueryState
+	protocol ImageProtocol // the result, once done
+	timer    *time.Timer
+
+	kitty   bool   // the terminal answered the Kitty graphics query
+	sixel   bool   // the terminal, or tmux, supports Sixel
+	name    string // the terminal's name, from XTVERSION
+	da1     int    // the primary device attributes answers so far
+	da1Want int    // the primary device attributes answers expected
+
+	cellW, cellH int // the cell size in pixels, from CSI 16 t
+	pxW, pxH     int // the window size in pixels, from CSI 14 t
+	cols, rows   int // the window size in cells
+}
+
+// imageQueryTimeoutMsg ends the image support check when the terminal
+// doesn't answer.
+type imageQueryTimeoutMsg struct{}
+
+// startImageQuery checks how the terminal draws images, once. When answer is
+// set and the check is already done, the result is sent again.
+//
+// The check asks the terminal for Kitty graphics support, its name, its cell
+// size, and its primary device attributes, which tell about Sixel support
+// and come last, so their answer ends the check. Inside tmux, the Kitty and
+// name queries go through passthrough to the terminal tmux runs in, while
+// tmux answers the others itself: it draws Sixel images itself.
+func (p *Program) startImageQuery(answer bool) {
+	q := &p.imgQuery
+	switch q.state {
+	case imageQueryIdle:
+	case imageQueryRunning:
+		return
+	case imageQueryDone:
+		if answer {
+			go p.Send(ImageSupportMsg{Protocol: q.protocol})
+		}
+		return
+	}
+	q.state = imageQueryRunning
+	if p.disableInput || p.disableRenderer {
+		p.finishImageQuery()
+		return
+	}
+
+	var seq strings.Builder
+	q.da1Want = 1
+	if p.imageProtocol == ImageProtocolAuto && multiplexer(p.environ) != muxScreen {
+		wrap := func(s string) string { return s }
+		if multiplexer(p.environ) == muxTmux {
+			wrap = ansi.TmuxPassthrough
+		}
+		o := kitty.Options{Action: kitty.Query, ID: kittyQueryID, Format: kitty.RGB, ImageWidth: 1, ImageHeight: 1}
+		seq.WriteString(wrap(ansi.KittyGraphics([]byte("AAAA"), o.Options()...)))
+		seq.WriteString(wrap(ansi.RequestNameVersion))
+		if multiplexer(p.environ) == muxTmux {
+			seq.WriteString(wrap(ansi.RequestPrimaryDeviceAttributes))
+			q.da1Want++
+		}
+	}
+	seq.WriteString(ansi.WindowOp(16)) // cell size
+	seq.WriteString(ansi.WindowOp(14)) // window size in pixels
+	seq.WriteString(ansi.RequestPrimaryDeviceAttributes)
+	p.executeQuery(seq.String())
+	q.timer = time.AfterFunc(imageQueryTimeout, func() {
+		p.Send(imageQueryTimeoutMsg{})
+	})
+}
+
+// imageReply takes in a terminal answer to the image support queries.
+func (p *Program) imageReply(msg Msg) {
+	q := &p.imgQuery
+	switch msg := msg.(type) {
+	case uv.KittyGraphicsEvent:
+		if msg.Options.ID == kittyQueryID && string(msg.Payload) == "OK" {
+			q.kitty = true
+		}
+	case TerminalVersionMsg:
+		if !strings.HasPrefix(strings.ToLower(msg.Name), "tmux") {
+			q.name = msg.Name
+		}
+	case uv.PrimaryDeviceAttributesEvent:
+		if q.state != imageQueryRunning {
+			return
+		}
+		q.da1++
+		if q.da1 == 1 {
+			// Inside tmux, the first answer comes from tmux itself.
+			q.sixel = slices.Contains(msg, 4)
+		}
+		if q.da1 >= q.da1Want {
+			p.finishImageQuery()
+		}
+	case uv.CellSizeEvent:
+		q.cellW, q.cellH = msg.Width, msg.Height
+		p.updateImageCaps()
+	case uv.PixelSizeEvent:
+		q.pxW, q.pxH = msg.Width, msg.Height
+		p.updateImageCaps()
+	}
+}
+
+// imageResize takes in a new window size. The cell size may have changed
+// with it, e.g. when the font size did, so it's asked for again.
+func (p *Program) imageResize(msg WindowSizeMsg) {
+	q := &p.imgQuery
+	q.cols, q.rows = msg.Width, msg.Height
+	if q.state == imageQueryDone && !p.disableInput {
+		p.executeQuery(ansi.WindowOp(16) + ansi.WindowOp(14))
+	}
+}
+
+// finishImageQuery picks how images are drawn and tells the renderer and the
+// model.
+func (p *Program) finishImageQuery() {
+	q := &p.imgQuery
+	if q.state == imageQueryDone {
+		return
+	}
+	q.state = imageQueryDone
+	if q.timer != nil {
+		q.timer.Stop()
+	}
+	q.protocol = p.imageProtocol
+	if q.protocol == ImageProtocolAuto {
+		profile := colorprofile.TrueColor
+		if p.profile != nil {
+			profile = *p.profile
+		}
+		q.protocol = chooseImageProtocol(p.environ, profile, q.kitty, q.sixel, q.name)
+	}
+	p.updateImageCaps()
+	go p.Send(ImageSupportMsg{Protocol: q.protocol})
+}
+
+// updateImageCaps tells the renderer how to draw images, once the check is
+// done.
+func (p *Program) updateImageCaps() {
+	q := &p.imgQuery
+	if q.state != imageQueryDone || p.renderer == nil {
+		return
+	}
+	c := imageCaps{protocol: q.protocol, tmux: multiplexer(p.environ) == muxTmux}
+	switch {
+	case q.cellW > 0 && q.cellH > 0:
+		c.cellW, c.cellH = q.cellW, q.cellH
+	case q.pxW > 0 && q.pxH > 0 && q.cols > 0 && q.rows > 0:
+		c.cellW, c.cellH = q.pxW/q.cols, q.pxH/q.rows
+	}
+	p.renderer.setImageCaps(c)
+	p.wakeRenderer()
+}
+
+// chooseImageProtocol picks the best way to draw images from what the
+// terminal told about itself. In order of preference:
+//
+//   - Kitty graphics, in kitty and Ghostty, which also support the Unicode
+//     placeholders images are placed with. Other terminals answering the
+//     Kitty query don't, so they're left out. Images are placed with
+//     colored text, so it needs at least 256 colors.
+//   - iTerm2 inline images, in iTerm2, WezTerm, and mintty, outside tmux:
+//     it can't place them.
+//   - Sixel, when the terminal reports it. Inside tmux, that's when tmux
+//     supports it.
+//   - Half blocks, which work everywhere.
+//
+// Inside GNU screen, which can't pass graphics through, it's always half
+// blocks.
+func chooseImageProtocol(env uv.Environ, profile colorprofile.Profile, kitty, sixel bool, name string) ImageProtocol {
+	mux := multiplexer(env)
+	if mux == muxScreen {
+		return ImageProtocolHalfBlocks
+	}
+	term := strings.ToLower(strings.Join([]string{
+		name, env.Getenv("TERM"), env.Getenv("TERM_PROGRAM"), env.Getenv("LC_TERMINAL"),
+	}, " "))
+	is := func(names ...string) bool {
+		return slices.ContainsFunc(names, func(n string) bool { return strings.Contains(term, n) })
+	}
+	switch {
+	case kitty && profile >= colorprofile.ANSI256 && is("kitty", "ghostty"):
+		return ImageProtocolKitty
+	case mux == "" && is("iterm", "wezterm", "mintty"):
+		return ImageProtocolITerm2
+	case sixel:
+		return ImageProtocolSixel
+	default:
+		return ImageProtocolHalfBlocks
+	}
+}
+
+// Terminal multiplexers, see [multiplexer].
+const (
+	muxTmux   = "tmux"
+	muxScreen = "screen"
+)
+
+// multiplexer returns [muxTmux] or [muxScreen] when the program runs inside
+// one.
+func multiplexer(env uv.Environ) string {
+	switch {
+	case env.Getenv("TMUX") != "":
+		return muxTmux
+	case env.Getenv("STY") != "":
+		return muxScreen
+	default:
+		return ""
+	}
+}

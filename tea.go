@@ -143,6 +143,17 @@ type View struct {
 	// position.
 	Cursor *Cursor
 
+	// Images are pictures shown in the view, over its Content. Each one is
+	// placed in cells relative to the view's top-left cell. See [Image].
+	//
+	// Example:
+	//
+	//  ```go
+	//  v := tea.NewView("Look at this cat:\n\n\n\n\n")
+	//  v.Images = []tea.Image{{Image: m.cat, X: 0, Y: 1, Height: 4}}
+	//  ```
+	Images []Image
+
 	// BackgroundColor when not nil, sets the terminal background color. Use
 	// nil to reset to the terminal's default background color.
 	BackgroundColor color.Color
@@ -615,6 +626,11 @@ type Program struct {
 	// whether to use backspace to optimize cursor movements
 	useBackspace bool
 
+	// imageProtocol is how images are drawn, see [WithImageProtocol].
+	imageProtocol ImageProtocol
+	// imgQuery is the check of how the terminal draws images.
+	imgQuery imageQuery
+
 	mu sync.Mutex
 }
 
@@ -925,6 +941,17 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 			case requestCapabilityMsg:
 				p.executeQuery(ansi.RequestTermcap(string(msg)))
 
+			case requestImageSupportMsg:
+				p.startImageQuery(true)
+
+			case imageQueryTimeoutMsg:
+				p.finishImageQuery()
+				continue
+
+			case uv.KittyGraphicsEvent, uv.PrimaryDeviceAttributesEvent, uv.CellSizeEvent,
+				uv.PixelSizeEvent, TerminalVersionMsg:
+				p.imageReply(msg)
+
 			case BatchMsg:
 				go p.execBatchMsg(msg)
 				continue
@@ -935,6 +962,7 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 
 			case WindowSizeMsg:
 				p.renderer.resize(msg.Width, msg.Height)
+				p.imageResize(msg)
 
 			case windowSizeMsg:
 				go p.checkResize()
@@ -972,7 +1000,11 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 // render renders the given view to the renderer.
 func (p *Program) render(model Model) {
 	if p.renderer != nil {
-		p.renderer.render(model.View()) // send view to renderer
+		view := model.View()
+		if len(view.Images) > 0 {
+			p.startImageQuery(false)
+		}
+		p.renderer.render(view) // send view to renderer
 		p.wakeRenderer()
 	}
 }
@@ -1126,6 +1158,7 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 		p.writeErrMu.Lock()
 		p.writeErr = nil
 		p.writeErrMu.Unlock()
+		p.imgQuery = imageQuery{}
 	}
 	p.ranOnce = true
 

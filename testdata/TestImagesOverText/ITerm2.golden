@@ -1,0 +1,18 @@
+draw:
+"\x1b[?25l\x1b[?2004h\x1b[>4;2m\x1b[>1u\x1b[?u\rab\x1b[8m  \x1b[mefgh\r\nij\x1b[8m  \x1b[mmnop\r\nqrstuvwx\x1b[2A\x1b[6D\x1b7\x1b]1337;File=size=101;width=2;height=2;preserveAspectRatio=0;inline=1;doNotMoveCursor=1:iVBORw0KGgoAAAANSUhEUgAAAAQAAAAICAIAAABRUclSAAAALElEQVR4nATAQQGAABAEIR7Tw23iRTO6xPdyHHkAyADIAMgAyADIAMgA+AcArfsCP+rb1TgAAAAASUVORK5CYII=\a\x1b8"
+
+unchanged:
+""
+
+text changed right of the image:
+"\x1b[5CX"
+
+text changed left of the image:
+"\rXb\x1b[8m  \x1b[mefgx\x1b[6D\x1b[2X\n\x1b[2X\x1b[A\x1b7\x1b]1337;File=size=101;width=2;height=2;preserveAspectRatio=0;inline=1;doNotMoveCursor=1:iVBORw0KGgoAAAANSUhEUgAAAAQAAAAICAIAAABRUclSAAAALElEQVR4nATAQQGAABAEIR7Tw23iRTO6xPdyHHkAyADIAMgAyADIAMgA+AcArfsCP+rb1TgAAAAASUVORK5CYII=\a\x1b8"
+
+move:
+"cd\x1b[8m  \x1b[m\r\nijkl\x1b[8m  \x1b[m\x1b[A\x1b[2D\x1b[2X\n\x1b[2X\x1b[A\x1b7\x1b]1337;File=size=101;width=2;height=2;preserveAspectRatio=0;inline=1;doNotMoveCursor=1:iVBORw0KGgoAAAANSUhEUgAAAAQAAAAICAIAAABRUclSAAAALElEQVR4nATAQQGAABAEIR7Tw23iRTO6xPdyHHkAyADIAMgAyADIAMgA+AcArfsCP+rb1TgAAAAASUVORK5CYII=\a\x1b8"
+
+remove:
+"efg\n\x1b[3Dmno"
+

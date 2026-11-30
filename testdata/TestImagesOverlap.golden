@@ -1,0 +1,6 @@
+draw:
+"\x1b[?25l\x1b[?2004h\x1b[>4;2m\x1b[>1u\x1b[?u\ra\x1b[8m   \x1b[mefgh\r\ni\x1b[8m   \x1b[mmnop\r\nqrstuvwx\x1b[2A\x1b[7D\x1b7\x1bP0;1q<4×6 sixel>\x1b\\\x1b8\x1b[C\x1b7\x1bP0;1q<4×6 sixel>\x1b\\\x1b8"
+
+remove the top one:
+"\x1b[Cde\n\x1b[2Dlm\x1b[A\x1b[4D\x1b[2X\n\x1b[2X\x1b[A\x1b7\x1bP0;1q<4×6 sixel>\x1b\\\x1b8"
+
