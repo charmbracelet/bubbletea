@@ -42,12 +42,12 @@ type cursedRenderer struct {
 	noInput       bool   // whether input is disabled, in which case keyboard enhancement queries are pointless
 	onQuery       func() // called when a terminal query is written, see [Program.noteQuery]
 
-	imgCaps   imageCaps      // how images are drawn
-	images    []*screenImage // the images of the last frame
-	imgDirty  bool           // images must be drawn again, e.g. their caps changed
-	kittyBase int            // the high byte of Kitty image IDs, see [kittyImageBase]
-	kittyID   int            // the number of Kitty images uploaded so far
-	spareRow  bool           // the frame has a blank row below the view, see [cursedRenderer.sixelSpareRow]
+	imgCaps  imageCaps      // how images are drawn
+	images   []*screenImage // the images of the last frame
+	imgDirty bool           // images must be drawn again, e.g. their caps changed
+	kittyHi  uint8          // the high byte of the last Kitty image ID, see [cursedRenderer.nextKittyID]
+	kittyLo  uint8          // the low byte of the last Kitty image ID
+	spareRow bool           // the frame has a blank row below the view, see [cursedRenderer.sixelSpareRow]
 }
 
 var _ renderer = &cursedRenderer{}
@@ -61,7 +61,7 @@ func newCursedRenderer(w io.Writer, env []string, width, height int) (s *cursedR
 	s.width, s.height = width, height // This needs to happen before [cursedRenderer.reset].
 	s.cellbuf = uv.NewScreenBuffer(s.width, s.height)
 	s.imgCaps = imageCaps{cellW: defaultCellWidth, cellH: defaultCellHeight}
-	s.kittyBase = kittyImageBase()
+	s.kittyHi = kittyImageBase()
 	reset(s)
 	return
 }

@@ -2,13 +2,13 @@ package tea
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/base64"
 	"image"
 	"image/color"
 	"image/draw"
 	"image/png"
 	"math"
-	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -58,8 +58,10 @@ type screenImage struct {
 	canvas *image.NRGBA
 	pic    image.Rectangle
 
-	// id is the Kitty image ID, or zero when the image isn't uploaded.
+	// id is the Kitty image ID, or zero when the image isn't uploaded, and fg
+	// the foreground of its placeholders.
 	id int
+	fg ansi.IndexedColor
 
 	// For Sixel and iTerm2: seq draws the cells seqVis (box-relative), and
 	// drawnAt are the cells the image was last drawn at, if drawn.
@@ -182,11 +184,9 @@ func (s *cursedRenderer) drawImageCells(gone []*screenImage, switchScreen bool) 
 			s.drawHalfBlocks(e)
 		case ImageProtocolKitty:
 			if e.id == 0 {
-				s.kittyID++
-				e.id = kittyImageID(s.kittyBase, s.kittyID)
+				e.id, e.fg = s.nextKittyID()
 				_, _ = s.scr.WriteString(kittyUpload(e.canvasFor(e.cellW, e.cellH), e.id, e.cols, e.rows, s.kittyWrap))
 			}
-			fg := ansi.IndexedColor(e.id & 0xff)
 			for y := e.vis.Min.Y; y < e.vis.Max.Y; y++ {
 				for x := e.vis.Min.X; x < e.vis.Max.X; x++ {
 					row, col := y-e.vis.Min.Y+e.off.Y, x-e.vis.Min.X+e.off.X
@@ -196,7 +196,7 @@ func (s *cursedRenderer) drawImageCells(gone []*screenImage, switchScreen bool) 
 							kitty.Diacritic(row), kitty.Diacritic(col), kitty.Diacritic(e.id >> 24),
 						}),
 						Width: 1,
-						Style: uv.Style{Fg: fg},
+						Style: uv.Style{Fg: e.fg},
 					})
 				}
 			}
@@ -497,19 +497,25 @@ func (s *cursedRenderer) kittyWrap(seq string) string {
 	return seq
 }
 
-// kittyImageBase returns the most significant byte of the Kitty image IDs of
-// this process, which differs between processes so a program doesn't replace
-// the images of another one still on screen.
-func kittyImageBase() int {
-	return os.Getpid()%255 + 1
+// kittyImageBase returns a random high byte for the Kitty image IDs of a
+// renderer, so a program doesn't replace the images of another one still on
+// screen.
+func kittyImageBase() uint8 {
+	var b [1]byte
+	_, _ = rand.Read(b[:])
+	return max(b[0], 1)
 }
 
-// kittyImageID returns the nth Kitty image ID. Unicode placeholders give the
-// low byte of an ID as a 256-color foreground and its high byte as a
-// diacritic, so the IDs use only those bytes.
-func kittyImageID(base, n int) int {
-	n--
-	return ((base+n/255)%255+1)<<24 | (n%255 + 1)
+// nextKittyID returns a new Kitty image ID, and the 256-color foreground of
+// its Unicode placeholders. The foreground gives the low byte of the ID and a
+// diacritic its high byte, so the IDs use only those bytes, neither zero.
+func (s *cursedRenderer) nextKittyID() (int, ansi.IndexedColor) {
+	s.kittyLo++
+	if s.kittyLo == 0 {
+		s.kittyLo = 1
+		s.kittyHi = max(s.kittyHi+1, 1)
+	}
+	return int(s.kittyHi)<<24 | int(s.kittyLo), ansi.IndexedColor(s.kittyLo)
 }
 
 // kittyUpload returns the sequence sending a picture to the terminal and

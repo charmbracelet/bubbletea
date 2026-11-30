@@ -41,7 +41,7 @@ func newImageTest(t *testing.T, protocol ImageProtocol, width, height int) *imag
 	it := &imageTest{t: t}
 	it.r = newCursedRenderer(&it.out, []string{"TERM=xterm-256color"}, width, height)
 	it.r.setColorProfile(colorprofile.TrueColor)
-	it.r.kittyBase = 0
+	it.r.kittyHi = 1
 	it.r.setImageCaps(imageCaps{protocol: protocol, cellW: 2, cellH: 4})
 	it.r.start()
 	return it
@@ -58,15 +58,26 @@ func (it *imageTest) frame(step string, v View) string {
 }
 
 // sixelData matches the data of a Sixel image, whose palette order isn't
-// stable.
-var sixelData = regexp.MustCompile(`(\x1bP0;1q)"1;1;(\d+);(\d+)[^\x1b]*`)
+// stable, and pngData a base64 PNG and its size, whose bytes depend on the Go
+// version.
+var (
+	sixelData = regexp.MustCompile(`(\x1bP0;1q)"1;1;(\d+);(\d+)[^\x1b]*`)
+	pngData   = regexp.MustCompile(`size=\d+|iVBORw0KGgo[A-Za-z0-9+/=]*`)
+)
 
 // take returns what was written to the terminal since the last step, and
 // adds it to the log for the golden file.
 func (it *imageTest) take(step string) string {
 	s := it.out.String()
 	it.out.Reset()
-	fmt.Fprintf(&it.log, "%s:\n%q\n\n", step, sixelData.ReplaceAllString(s, "$1<$2×$3 sixel>"))
+	logged := sixelData.ReplaceAllString(s, "$1<$2×$3 sixel>")
+	logged = pngData.ReplaceAllStringFunc(logged, func(m string) string {
+		if strings.HasPrefix(m, "size=") {
+			return "size=<n>"
+		}
+		return "<png>"
+	})
+	fmt.Fprintf(&it.log, "%s:\n%q\n\n", step, logged)
 	return s
 }
 

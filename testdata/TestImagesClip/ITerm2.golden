@@ -1,8 +1,8 @@
 left and top:
-"\x1b[?25l\x1b[?2004h\x1b[>4;2m\x1b[>1u\x1b[?u\r\x1b[8m   \x1b[mdefgh\r\n\x1b[8m   \x1b[mlmnop\r\n\x1b[8m   \x1b[mtuvwx\r\x1b[2A\x1b7\x1b]1337;File=size=83;width=3;height=3;preserveAspectRatio=0;inline=1;doNotMoveCursor=1:iVBORw0KGgoAAAANSUhEUgAAAAYAAAAMCAIAAADONVt5AAAAGklEQVR4nGKxt29QYGBARiwMAgxoYGgLAQYAzVYCf/hYn1YAAAAASUVORK5CYII=\a\x1b8"
+"\x1b[?25l\x1b[?2004h\x1b[>4;2m\x1b[>1u\x1b[?u\r\x1b[8m   \x1b[mdefgh\r\n\x1b[8m   \x1b[mlmnop\r\n\x1b[8m   \x1b[mtuvwx\r\x1b[2A\x1b7\x1b]1337;File=size=<n>;width=3;height=3;preserveAspectRatio=0;inline=1;doNotMoveCursor=1:<png>\a\x1b8"
 
 right and bottom of the view:
-"abc\r\nijklmnop\x1b[8m  \x1b[m\r\nqrstuvwx\x1b[8m  \x1b[m\r\x1bM\x1b[8C\x1b[2X\n\x1b[2X\x1bM\x1b7\x1b]1337;File=size=100;width=2;height=2;preserveAspectRatio=0;inline=1;doNotMoveCursor=1:iVBORw0KGgoAAAANSUhEUgAAAAQAAAAICAIAAABRUclSAAAAK0lEQVR4nATAMQGAAAwEsQy38w6oVKST+F6OIw8AGQAZABkAGQAZABkA/wBzuwFvtcApXgAAAABJRU5ErkJggg==\a\x1b8"
+"abc\r\nijklmnop\x1b[8m  \x1b[m\r\nqrstuvwx\x1b[8m  \x1b[m\r\x1bM\x1b[8C\x1b[2X\n\x1b[2X\x1bM\x1b7\x1b]1337;File=size=<n>;width=2;height=2;preserveAspectRatio=0;inline=1;doNotMoveCursor=1:<png>\a\x1b8"
 
 outside:
 "\x1b[K\n\x1b[K"
