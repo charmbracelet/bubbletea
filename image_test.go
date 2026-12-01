@@ -346,10 +346,10 @@ func TestImagesHalfBlocks(t *testing.T) {
 	it.golden()
 
 	// Transparent halves show the terminal's background.
-	if c := halfBlockCell(color.NRGBA{}, blue); c.Content != "▄" || !colorEqual(c.Style.Fg, blue) || c.Style.Bg != nil {
+	if c := halfBlockCell(color.NRGBA{}, blue, nil); c.Content != "▄" || !colorEqual(c.Style.Fg, blue) || c.Style.Bg != nil {
 		t.Errorf("transparent top = %q fg %v bg %v, want ▄ blue", c.Content, c.Style.Fg, c.Style.Bg)
 	}
-	if c := halfBlockCell(color.NRGBA{}, color.NRGBA{}); c != uv.EmptyCell {
+	if c := halfBlockCell(color.NRGBA{}, color.NRGBA{}, nil); !c.Equal(&uv.EmptyCell) {
 		t.Errorf("transparent cell = %+v, want empty", c)
 	}
 }
@@ -734,5 +734,41 @@ func TestImagesSharedPicture(t *testing.T) {
 	it = newImageTest(t, ImageProtocolSixel, 10, 3)
 	if n := strings.Count(it.frame("sixel", imageView(piece(left), piece(right))), sixelSeq); n != 2 {
 		t.Errorf("sixel: drew %d pieces, want 2", n)
+	}
+}
+
+// The background of the text under an image shows through its transparent
+// parts, and is what's left when the image goes away.
+func TestImagesKeepBackground(t *testing.T) {
+	t.Parallel()
+	pic := image.NewNRGBA(image.Rect(0, 0, 2, 2)) // transparent
+	bg := color.RGBA{R: 0x11, G: 0x22, B: 0x33, A: 0xff}
+	panel := func(images ...Image) View {
+		row := "\x1b[48;2;17;34;51m    \x1b[m"
+		v := NewView(row + "\n" + row)
+		v.Images = images
+		return v
+	}
+	img := Image{Image: pic, X: 1, Width: 2, Height: 2}
+	for _, protocol := range []ImageProtocol{ImageProtocolHalfBlocks, ImageProtocolKitty, ImageProtocolSixel, ImageProtocolITerm2} {
+		t.Run(protocol.String(), func(t *testing.T) {
+			t.Parallel()
+			it := newImageTest(t, protocol, 10, 3)
+			it.frame("draw", panel(img))
+			for y := range 2 {
+				for x := 1; x < 3; x++ {
+					if c := it.r.cellbuf.CellAt(x, y); !colorEqual(c.Style.Bg, bg) {
+						t.Errorf("cell %d,%d has background %v, want %v", x, y, c.Style.Bg, bg)
+					}
+				}
+			}
+			if protocol == ImageProtocolSixel || protocol == ImageProtocolITerm2 {
+				// Drawn again over cells that keep their background.
+				v := panel(img)
+				v.Images[0].X = 2
+				mustContain(t, "move", it.frame("move", v), "\x1b[48;2;17;34;51m\x1b[")
+			}
+			mustContain(t, "close", it.close("close"), "\x1b[48;2;17;34;51m\x1b[")
+		})
 	}
 }
