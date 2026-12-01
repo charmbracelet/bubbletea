@@ -615,6 +615,14 @@ type Program struct {
 	// whether to use backspace to optimize cursor movements
 	useBackspace bool
 
+	// Desktop notification state. Only touched by the event loop and Run.
+	notifyProto  notifyProtocol
+	notifyClicks bool // the terminal said it reports clicks
+	notifyCount  int  // used to make OSC 99 IDs unique
+
+	// Last focus state reported by the terminal, if any.
+	focusKnown, focused bool
+
 	mu sync.Mutex
 }
 
@@ -896,6 +904,26 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 
 			case setClipboardMsg:
 				p.execute(ansi.SetSystemClipboard(string(msg)))
+
+			case notificationMsg:
+				p.notify(Notification(msg))
+
+			case notificationQueryReplyMsg:
+				p.notifyProto, p.notifyClicks = notifyOSC99, msg.clicks
+				go p.Send(p.notificationSupport())
+
+			case TerminalVersionMsg:
+				if p.notifyProto == notifyNone {
+					if p.notifyProto = notifyProtocolFromVersion(msg.Name); p.notifyProto != notifyNone {
+						go p.Send(p.notificationSupport())
+					}
+				}
+
+			case FocusMsg:
+				p.focusKnown, p.focused = true, true
+
+			case BlurMsg:
+				p.focusKnown, p.focused = true, false
 
 			case readPrimaryClipboardMsg:
 				p.executeQuery(ansi.RequestPrimaryClipboard)
@@ -1245,6 +1273,14 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 	// Send the environment variables used by the program.
 	go p.Send(EnvMsg(p.environ))
 
+	// Pick a notification protocol from the environment. Terminal replies to
+	// the queries below may upgrade it. See [notifyProtocolFromEnv].
+	p.notifyProto = notifyProtocolFromEnv(p.environ)
+	p.notifyClicks = p.notifyProto == notifyOSC99
+	p.notifyCount = 0
+	p.focusKnown, p.focused = false, false
+	go p.Send(p.notificationSupport())
+
 	// Init the input reader and initial model.
 	model := p.initialModel
 	if p.input != nil {
@@ -1263,6 +1299,16 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 		// it once we get the response.
 		p.executeQuery(ansi.RequestModeSynchronizedOutput +
 			ansi.RequestModeUnicodeCore)
+
+		// Ask whether the terminal supports Kitty-style notifications, and
+		// for its name if the environment didn't tell us anything.
+		if canQueryNotifications(p.environ) {
+			q := ansi.DesktopNotification("", "i="+notifyQueryID, "p=?")
+			if p.notifyProto == notifyNone {
+				q += ansi.RequestNameVersion
+			}
+			p.executeQuery(q)
+		}
 	}
 
 	// Initialize the program.

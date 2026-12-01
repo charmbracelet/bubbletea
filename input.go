@@ -51,6 +51,10 @@ func (p *Program) translateInputEvent(e uv.Event) Msg {
 		return ModeReportMsg(e)
 	case uv.ProgramStatusSupportEvent:
 		return ProgramStatusSupportMsg{}
+	case uv.UnknownOscEvent:
+		if msg := parseNotificationReply(string(e)); msg != nil {
+			return msg
+		}
 	}
 	return e
 }

@@ -1,0 +1,486 @@
+package tea
+
+import (
+	"encoding/base64"
+	"strconv"
+	"strings"
+	"unicode"
+
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
+)
+
+// Notify returns a command that shows a desktop notification with a title and
+// a body. It's the short form of [SendNotification].
+//
+// Bubble Tea picks the escape sequence the terminal understands. On terminals
+// without notification support, Notify does nothing and prints nothing, so
+// there is no need to check support first. See [NotificationSupportMsg] if you
+// want to know anyway.
+//
+// The title may be empty, in which case the body is shown on its own. If both
+// are empty, nothing is sent.
+//
+// Example:
+//
+//	```go
+//	case buildDoneMsg:
+//	    return m, tea.Notify("Build finished", "3 tests failed")
+//	```
+func Notify(title, body string) Cmd {
+	return SendNotification(Notification{Title: title, Body: body})
+}
+
+// SendNotification returns a command that shows the given desktop
+// notification. Use it instead of [Notify] when you need the extra options of
+// [Notification], such as click reports or only notifying when the user is
+// looking at another window.
+//
+// Example:
+//
+//	```go
+//	return m, tea.SendNotification(tea.Notification{
+//	    Title:             "Agent needs your input",
+//	    Body:              "Approve the plan?",
+//	    ID:                "approve-plan",
+//	    OnlyWhenUnfocused: true,
+//	})
+//	```
+func SendNotification(n Notification) Cmd {
+	return func() Msg {
+		return notificationMsg(n)
+	}
+}
+
+// Notification is a desktop notification. Send it with [SendNotification].
+// Every field is optional; the zero value of each one is a sensible default.
+//
+// Title and Body are plain text. Control characters (escape, newline, and so
+// on) are removed or turned into spaces, and semicolons are turned into commas
+// on terminals that use them as separators, so text from untrusted input is
+// safe to show. Very long text is cut on Kitty-style terminals.
+//
+// Example:
+//
+//	```go
+//	n := tea.Notification{
+//	    Title:   "Deploy failed",
+//	    Body:    "production: exit status 1",
+//	    ID:      "deploy",
+//	    Urgency: tea.UrgencyHigh,
+//	}
+//	return m, tea.SendNotification(n)
+//	```
+type Notification struct {
+	// Title is the first line of the notification, usually shown in bold. If
+	// it's empty, Body is shown on its own.
+	//
+	// Example:
+	//
+	//  ```go
+	//  tea.Notification{Title: "Build finished"}
+	//  ```
+	Title string
+
+	// Body is the text under the title. If it's empty, only Title is shown.
+	//
+	// Example:
+	//
+	//  ```go
+	//  tea.Notification{Title: "Build finished", Body: "3 tests failed"}
+	//  ```
+	Body string
+
+	// ID names the notification so you can tell which one was clicked. When
+	// set, and the terminal supports it, Bubble Tea sends a
+	// [NotificationClickedMsg] when the user clicks the notification and a
+	// [NotificationClosedMsg] when it's dismissed. An empty ID means you don't
+	// care about clicks.
+	//
+	// The ID may only contain letters, digits, and "_", "-", "+" and "."; other
+	// characters are removed. Only Kitty-style terminals report clicks, and
+	// only when the program reads input and doesn't run inside tmux or screen.
+	//
+	// Example:
+	//
+	//  ```go
+	//  tea.Notification{Title: "Tests done", ID: "tests"}
+	//  // later, in Update:
+	//  case tea.NotificationClickedMsg:
+	//      if msg.ID == "tests" { m.showResults = true }
+	//  ```
+	ID string
+
+	// OnlyWhenUnfocused shows the notification only if the user isn't looking
+	// at the terminal window. Kitty-style terminals decide this themselves.
+	// Elsewhere Bubble Tea uses the focus state reported by [FocusMsg] and
+	// [BlurMsg], so set [View.ReportFocus]; while the focus state is unknown
+	// the notification is shown.
+	//
+	// Example:
+	//
+	//  ```go
+	//  tea.Notification{Title: "Done", OnlyWhenUnfocused: true}
+	//  ```
+	OnlyWhenUnfocused bool
+
+	// Urgency tells the desktop how important the notification is. The zero
+	// value is [UrgencyNormal]. Only Kitty-style terminals pass it on;
+	// elsewhere it's ignored.
+	//
+	// Example:
+	//
+	//  ```go
+	//  tea.Notification{Title: "Disk full", Urgency: tea.UrgencyHigh}
+	//  ```
+	Urgency Urgency
+}
+
+// Urgency is how important a [Notification] is. Desktops may use it to decide
+// whether to play a sound or keep the notification on screen.
+//
+// Example:
+//
+//	```go
+//	tea.Notification{Title: "Backup done", Urgency: tea.UrgencyLow}
+//	```
+type Urgency int
+
+// Urgency levels for [Notification.Urgency].
+//
+// Example:
+//
+//	```go
+//	tea.Notification{Title: "Server down", Urgency: tea.UrgencyHigh}
+//	```
+const (
+	// UrgencyNormal is the default urgency.
+	UrgencyNormal Urgency = iota
+	// UrgencyLow is for notifications that can wait.
+	UrgencyLow
+	// UrgencyHigh is for notifications that need attention now.
+	UrgencyHigh
+)
+
+// NotificationClickedMsg is sent when the user clicks a notification that was
+// sent with an [Notification.ID]. Only Kitty-style terminals report clicks.
+//
+// Example:
+//
+//	```go
+//	case tea.NotificationClickedMsg:
+//	    m.status = "you clicked " + msg.ID
+//	```
+type NotificationClickedMsg struct {
+	// ID is the [Notification.ID] of the clicked notification.
+	ID string
+}
+
+// NotificationClosedMsg is sent when a notification that was sent with an
+// [Notification.ID] is dismissed or expires. Only Kitty-style terminals report
+// this, and not on every desktop (for example, not on macOS).
+//
+// Example:
+//
+//	```go
+//	case tea.NotificationClosedMsg:
+//	    delete(m.pending, msg.ID)
+//	```
+type NotificationClosedMsg struct {
+	// ID is the [Notification.ID] of the closed notification.
+	ID string
+}
+
+// NotificationSupportMsg tells the program whether the terminal can show
+// desktop notifications. It's sent when the program starts, and again if a
+// reply from the terminal changes the answer. You don't need to handle it:
+// [Notify] is a no-op where notifications are not supported.
+//
+// Example:
+//
+//	```go
+//	case tea.NotificationSupportMsg:
+//	    m.canNotify = msg.Supported
+//	```
+type NotificationSupportMsg struct {
+	// Supported reports whether notifications will be sent at all.
+	Supported bool
+	// ReportsClicks reports whether [NotificationClickedMsg] and
+	// [NotificationClosedMsg] can be delivered.
+	ReportsClicks bool
+}
+
+// notificationMsg is the internal message behind [SendNotification].
+type notificationMsg Notification
+
+// notificationQueryReplyMsg is the terminal's answer to the OSC 99 support
+// query sent at startup.
+type notificationQueryReplyMsg struct {
+	clicks bool
+}
+
+// notifyProtocol is the escape sequence family used to send notifications.
+type notifyProtocol int
+
+const (
+	notifyNone   notifyProtocol = iota
+	notifyOSC9                  // iTerm2 style: body only.
+	notifyOSC777                // urxvt style: title and body.
+	notifyOSC99                 // Kitty style: title, body, IDs, clicks.
+)
+
+// notifyQueryID is the ID of the OSC 99 support query sent at startup.
+const notifyQueryID = "bubbletea"
+
+// notifyMaxPayload is the largest OSC 99 title or body Kitty accepts in one
+// chunk, before base64 encoding.
+const notifyMaxPayload = 2048
+
+// Notification protocol detection order:
+//
+//  1. A reply to the OSC 99 query (p=?) sent at startup. The terminal says it
+//     supports OSC 99, which is the richest protocol, so it always wins.
+//  2. Environment variables, checked by [notifyProtocolFromEnv]. These are
+//     known before any reply arrives, so a notification sent from Init still
+//     works, and many survive inside tmux and over SSH.
+//  3. The XTVERSION reply, only queried when the environment gave no answer.
+//  4. Otherwise notifications are not supported and nothing is sent.
+//
+// Only one protocol is ever used for a notification, so it never shows twice.
+
+// notifyProtocolFromEnv picks the notification protocol from environment
+// variables set by known terminals. OSC 777 is preferred over OSC 9 where both
+// work because it carries a title.
+func notifyProtocolFromEnv(env uv.Environ) notifyProtocol {
+	termName := env.Getenv("TERM")
+	termProg := env.Getenv("TERM_PROGRAM")
+	has := func(key string) bool { return env.Getenv(key) != "" }
+
+	switch {
+	case has("KITTY_WINDOW_ID") || strings.Contains(termName, "kitty"):
+		return notifyOSC99
+	case termProg == "ghostty" || strings.Contains(termName, "ghostty") || has("GHOSTTY_RESOURCES_DIR"),
+		termProg == "WezTerm" || has("WEZTERM_EXECUTABLE"),
+		strings.HasPrefix(termName, "foot"),
+		strings.HasPrefix(termName, "rxvt-unicode"),
+		has("VTE_VERSION"):
+		return notifyOSC777
+	case termProg == "iTerm.app" || env.Getenv("LC_TERMINAL") == "iTerm2",
+		has("WT_SESSION"):
+		return notifyOSC9
+	}
+	return notifyNone
+}
+
+// notifyProtocolFromVersion picks the notification protocol from an XTVERSION
+// reply such as "WezTerm 20240203".
+func notifyProtocolFromVersion(name string) notifyProtocol {
+	name = strings.ToLower(name)
+	switch {
+	case strings.HasPrefix(name, "kitty"):
+		return notifyOSC99
+	case strings.HasPrefix(name, "wezterm"),
+		strings.HasPrefix(name, "ghostty"),
+		strings.HasPrefix(name, "foot"):
+		return notifyOSC777
+	case strings.HasPrefix(name, "iterm2"):
+		return notifyOSC9
+	}
+	return notifyNone
+}
+
+// inMultiplexer reports whether the program runs inside tmux or GNU screen.
+func inMultiplexer(env uv.Environ) bool {
+	return env.Getenv("TMUX") != "" || env.Getenv("STY") != ""
+}
+
+// canQueryNotifications reports whether it's safe to send the OSC 99 query.
+// The Linux console prints unknown OSC sequences, and multiplexers don't
+// forward the reply.
+func canQueryNotifications(env uv.Environ) bool {
+	termName := env.Getenv("TERM")
+	return !inMultiplexer(env) &&
+		!strings.HasPrefix(termName, "linux") &&
+		termName != "dumb"
+}
+
+// notificationSequence returns the escape sequence that shows n using proto,
+// or "" if there is nothing to send. id is used for OSC 99 when n has no ID,
+// and clicks enables click and close reports.
+func notificationSequence(proto notifyProtocol, n Notification, id string, clicks bool, env uv.Environ) string {
+	title, body := n.Title, n.Body
+	if title == "" {
+		title, body = body, ""
+	}
+	if title == "" {
+		return ""
+	}
+
+	var seq string
+	switch proto {
+	case notifyOSC9:
+		text := cleanNotificationText(title, true)
+		if body != "" {
+			text += ": " + cleanNotificationText(body, true)
+		}
+		seq = ansi.Notify(text)
+	case notifyOSC777:
+		seq = ansi.URxvtExt("notify", cleanNotificationText(title, true), cleanNotificationText(body, true))
+	case notifyOSC99:
+		if userID := cleanNotificationID(n.ID); userID != "" {
+			id = userID
+		} else {
+			clicks = false
+		}
+		meta := []string{"i=" + id, "e=1"}
+		if body != "" {
+			meta = append(meta, "d=0")
+		}
+		if clicks {
+			meta = append(meta, "a=focus,report", "c=1")
+		}
+		if n.OnlyWhenUnfocused {
+			meta = append(meta, "o=unfocused")
+		}
+		switch n.Urgency {
+		case UrgencyLow:
+			meta = append(meta, "u=0")
+		case UrgencyHigh:
+			meta = append(meta, "u=2")
+		}
+		seq = ansi.DesktopNotification(encodeNotificationText(title), meta...)
+		if body != "" {
+			seq += ansi.DesktopNotification(encodeNotificationText(body), "i="+id, "e=1", "p=body")
+		}
+	default:
+		return ""
+	}
+
+	switch {
+	case env.Getenv("TMUX") != "":
+		seq = ansi.TmuxPassthrough(seq)
+	case env.Getenv("STY") != "":
+		seq = ansi.ScreenPassthrough(seq, 768)
+	}
+	return seq
+}
+
+// cleanNotificationText makes s safe to put inside an escape sequence: tabs
+// and line breaks become spaces, other control characters are dropped, and
+// invalid UTF-8 becomes U+FFFD. With semicolons set, ";" becomes "," so it
+// can't split the sequence's fields.
+func cleanNotificationText(s string, semicolons bool) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\t' || r == '\n' || r == '\r':
+			return ' '
+		case unicode.IsControl(r):
+			return -1
+		case r == ';' && semicolons:
+			return ','
+		}
+		return r
+	}, s)
+}
+
+// encodeNotificationText cleans s, cuts it to the OSC 99 size limit on a rune
+// boundary, and base64 encodes it.
+func encodeNotificationText(s string) string {
+	s = cleanNotificationText(s, false)
+	if len(s) > notifyMaxPayload {
+		cut := notifyMaxPayload
+		for cut > 0 && !isRuneStart(s[cut]) {
+			cut--
+		}
+		s = s[:cut]
+	}
+	return base64.StdEncoding.EncodeToString([]byte(s))
+}
+
+func isRuneStart(b byte) bool { return b&0xC0 != 0x80 }
+
+// cleanNotificationID keeps only the characters OSC 99 allows in an ID.
+func cleanNotificationID(id string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+			r == '_', r == '-', r == '+', r == '.':
+			return r
+		}
+		return -1
+	}, id)
+}
+
+// parseNotificationReply turns an OSC 99 reply from the terminal into a
+// message, or returns nil if seq isn't one.
+//
+//	OSC 99 ; i=id ; ST                     clicked
+//	OSC 99 ; i=id : p=close ; ST           closed
+//	OSC 99 ; i=id : p=? ; a=focus,report   answer to the support query
+func parseNotificationReply(seq string) Msg {
+	data, ok := strings.CutPrefix(seq, "\x1b]99;")
+	if !ok {
+		data, ok = strings.CutPrefix(seq, "\x9d99;")
+	}
+	if !ok {
+		return nil
+	}
+	for _, st := range []string{"\x07", "\x1b\\", "\x9c"} {
+		data = strings.TrimSuffix(data, st)
+	}
+	meta, payload, ok := strings.Cut(data, ";")
+	if !ok {
+		return nil
+	}
+
+	var id, kind string
+	for kv := range strings.SplitSeq(meta, ":") {
+		k, v, _ := strings.Cut(kv, "=")
+		switch k {
+		case "i":
+			id = v
+		case "p":
+			kind = v
+		}
+	}
+
+	switch kind {
+	case "?":
+		var clicks bool
+		for kv := range strings.SplitSeq(payload, ":") {
+			if k, v, _ := strings.Cut(kv, "="); k == "a" {
+				clicks = strings.Contains(v, "report")
+			}
+		}
+		return notificationQueryReplyMsg{clicks: clicks}
+	case "close":
+		if payload == "untracked" {
+			return nil
+		}
+		return NotificationClosedMsg{ID: id}
+	case "":
+		return NotificationClickedMsg{ID: id}
+	}
+	return nil
+}
+
+// notificationSupport returns the program's current notification support.
+func (p *Program) notificationSupport() NotificationSupportMsg {
+	return NotificationSupportMsg{
+		Supported:     p.notifyProto != notifyNone,
+		ReportsClicks: p.notifyProto == notifyOSC99 && p.notifyClicks && !p.disableInput && !inMultiplexer(p.environ),
+	}
+}
+
+// notify writes the escape sequence for n, unless it should be skipped.
+func (p *Program) notify(n Notification) {
+	if n.OnlyWhenUnfocused && p.focusKnown && p.focused {
+		return
+	}
+	p.notifyCount++
+	id := notifyQueryID + "-" + strconv.Itoa(p.notifyCount)
+	seq := notificationSequence(p.notifyProto, n, id, p.notificationSupport().ReportsClicks, p.environ)
+	if seq != "" {
+		p.execute(seq)
+	}
+}
