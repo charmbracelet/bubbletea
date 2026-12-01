@@ -97,7 +97,7 @@ func TestNotificationSequence(t *testing.T) {
 		"osc99 all options": {
 			proto: notifyOSC99, clicks: true,
 			n:    Notification{Title: "Done", ID: "job-7", OnlyWhenUnfocused: true, Urgency: UrgencyHigh},
-			want: "\x1b]99;i=job-7:e=1:a=focus,report:c=1:o=unfocused:u=2;RG9uZQ==\a",
+			want: "\x1b]99;i=job-7:e=1:a=focus,report:o=unfocused:u=2;RG9uZQ==\a",
 		},
 		"osc99 low urgency": {
 			proto: notifyOSC99,
@@ -110,7 +110,7 @@ func TestNotificationSequence(t *testing.T) {
 		},
 		"osc99 ID is cleaned": {
 			proto: notifyOSC99, clicks: true, n: Notification{Title: "Done", ID: "a:b;c=d\x1b"},
-			want: "\x1b]99;i=abcd:e=1:a=focus,report:c=1;RG9uZQ==\a",
+			want: "\x1b]99;i=abcd:e=1:a=focus,report;RG9uZQ==\a",
 		},
 		"tmux": {
 			proto: notifyOSC9, n: Notification{Title: "Done"}, env: []string{"TMUX=/tmp/tmux-1000/default,1,0"},
@@ -180,7 +180,7 @@ func TestParseNotificationReply(t *testing.T) {
 		"click ST":         {"\x1b]99;i=job-7;\x1b\\", NotificationClickedMsg{ID: "job-7"}},
 		"click 8-bit":      {"\x9d99;i=job-7;\x9c", NotificationClickedMsg{ID: "job-7"}},
 		"button click":     {"\x1b]99;i=job-7;2\a", NotificationClickedMsg{ID: "job-7"}},
-		"close":            {"\x1b]99;i=job-7:p=close;\a", NotificationClosedMsg{ID: "job-7"}},
+		"close":            {"\x1b]99;i=job-7:p=close;\a", nil},
 		"close untracked":  {"\x1b]99;i=job-7:p=close;untracked\a", nil},
 		"query, clicks":    {"\x1b]99;i=bubbletea:p=?;a=focus,report:o=always,unfocused:p=title,body:c=1\x1b\\", notificationQueryReplyMsg{clicks: true}},
 		"query, no clicks": {"\x1b]99;i=bubbletea:p=?;a=focus:p=title,body\x1b\\", notificationQueryReplyMsg{}},
@@ -312,5 +312,23 @@ func TestProgramNotificationQuery(t *testing.T) {
 				t.Errorf("XTVERSION query sent = %v, want %v", got, tc.wantXTVer)
 			}
 		})
+	}
+}
+
+func TestProgramClosesClickableNotifications(t *testing.T) {
+	t.Parallel()
+	out, _ := runNotifyProgram(t, []string{"TERM=xterm-kitty"},
+		SendNotification(Notification{Title: "Done", ID: "job-7"}),
+		SendNotification(Notification{Title: "Again", ID: "job-7"}),
+		Notify("No ID", ""),
+	)
+	const closeSeq = "\x1b]99;i=job-7:p=close;\a"
+	sent := strings.Index(out, "\x1b]99;i=job-7:e=1:a=focus,report;")
+	closed := strings.Index(out, closeSeq)
+	if sent < 0 || closed < sent {
+		t.Fatalf("want the notification sent, then closed; output %q", out)
+	}
+	if n := strings.Count(out, "p=close"); n != 1 {
+		t.Errorf("got %d close requests, want 1", n)
 	}
 }
