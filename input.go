@@ -2,6 +2,7 @@ package tea
 
 import (
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // translateInputEvent translates an input event into a Bubble Tea Msg.
@@ -51,6 +52,10 @@ func (p *Program) translateInputEvent(e uv.Event) Msg {
 		return ModeReportMsg(e)
 	case uv.ProgramStatusSupportEvent:
 		return ProgramStatusSupportMsg{}
+	case uv.UnknownApcEvent:
+		if r, ok := ansi.ParseGlyphResponse(string(e)); ok {
+			return GlyphMsg{r}
+		}
 	}
 	return e
 }
