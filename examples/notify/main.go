@@ -60,8 +60,6 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.SendNotification(tea.Notification(msg))
 	case tea.NotificationClickedMsg:
 		m.status = "You clicked " + msg.ID + "!"
-	case tea.NotificationClosedMsg:
-		m.status = "You closed " + msg.ID + "."
 	}
 	return m, nil
 }

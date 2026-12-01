@@ -620,6 +620,11 @@ type Program struct {
 	notifyClicks bool // the terminal said it reports clicks
 	notifyCount  int  // used to make OSC 99 IDs unique
 
+	// IDs of notifications that report clicks, closed when the terminal is
+	// released. Guarded by notifyMu since Kill may release it concurrently.
+	notifyMu        sync.Mutex
+	notifyClickable []string
+
 	// Last focus state reported by the terminal, if any.
 	focusKnown, focused bool
 

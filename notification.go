@@ -2,6 +2,7 @@ package tea
 
 import (
 	"encoding/base64"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -93,13 +94,15 @@ type Notification struct {
 
 	// ID names the notification so you can tell which one was clicked. When
 	// set, and the terminal supports it, Bubble Tea sends a
-	// [NotificationClickedMsg] when the user clicks the notification and a
-	// [NotificationClosedMsg] when it's dismissed. An empty ID means you don't
-	// care about clicks.
+	// [NotificationClickedMsg] when the user clicks the notification. An empty
+	// ID means you don't care about clicks.
 	//
 	// The ID may only contain letters, digits, and "_", "-", "+" and "."; other
 	// characters are removed. Only Kitty-style terminals report clicks, and
 	// only when the program reads input and doesn't run inside tmux or screen.
+	// A click report can't be read once the program lets go of the terminal,
+	// so notifications with an ID are closed when the program exits, suspends,
+	// or runs [ExecProcess]. Leave ID empty for notifications that should stay.
 	//
 	// Example:
 	//
@@ -176,21 +179,6 @@ type NotificationClickedMsg struct {
 	ID string
 }
 
-// NotificationClosedMsg is sent when a notification that was sent with an
-// [Notification.ID] is dismissed or expires. Only Kitty-style terminals report
-// this, and not on every desktop (for example, not on macOS).
-//
-// Example:
-//
-//	```go
-//	case tea.NotificationClosedMsg:
-//	    delete(m.pending, msg.ID)
-//	```
-type NotificationClosedMsg struct {
-	// ID is the [Notification.ID] of the closed notification.
-	ID string
-}
-
 // NotificationSupportMsg tells the program whether the terminal can show
 // desktop notifications. It's sent when the program starts, and again if a
 // reply from the terminal changes the answer. You don't need to handle it:
@@ -205,8 +193,7 @@ type NotificationClosedMsg struct {
 type NotificationSupportMsg struct {
 	// Supported reports whether notifications will be sent at all.
 	Supported bool
-	// ReportsClicks reports whether [NotificationClickedMsg] and
-	// [NotificationClosedMsg] can be delivered.
+	// ReportsClicks reports whether [NotificationClickedMsg] can be delivered.
 	ReportsClicks bool
 }
 
@@ -306,7 +293,7 @@ func canQueryNotifications(env uv.Environ) bool {
 
 // notificationSequence returns the escape sequence that shows n using proto,
 // or "" if there is nothing to send. id is used for OSC 99 when n has no ID,
-// and clicks enables click and close reports.
+// and clicks enables click reports.
 func notificationSequence(proto notifyProtocol, n Notification, id string, clicks bool, env uv.Environ) string {
 	title, body := n.Title, n.Body
 	if title == "" {
@@ -337,7 +324,7 @@ func notificationSequence(proto notifyProtocol, n Notification, id string, click
 			meta = append(meta, "d=0")
 		}
 		if clicks {
-			meta = append(meta, "a=focus,report", "c=1")
+			meta = append(meta, "a=focus,report")
 		}
 		if n.OnlyWhenUnfocused {
 			meta = append(meta, "o=unfocused")
@@ -416,7 +403,6 @@ func cleanNotificationID(id string) string {
 // message, or returns nil if seq isn't one.
 //
 //	OSC 99 ; i=id ; ST                     clicked
-//	OSC 99 ; i=id : p=close ; ST           closed
 //	OSC 99 ; i=id : p=? ; a=focus,report   answer to the support query
 func parseNotificationReply(seq string) Msg {
 	data, ok := strings.CutPrefix(seq, "\x1b]99;")
@@ -454,11 +440,6 @@ func parseNotificationReply(seq string) Msg {
 			}
 		}
 		return notificationQueryReplyMsg{clicks: clicks}
-	case "close":
-		if payload == "untracked" {
-			return nil
-		}
-		return NotificationClosedMsg{ID: id}
 	case "":
 		return NotificationClickedMsg{ID: id}
 	}
@@ -480,8 +461,31 @@ func (p *Program) notify(n Notification) {
 	}
 	p.notifyCount++
 	id := notifyQueryID + "-" + strconv.Itoa(p.notifyCount)
-	seq := notificationSequence(p.notifyProto, n, id, p.notificationSupport().ReportsClicks, p.environ)
-	if seq != "" {
-		p.execute(seq)
+	clicks := p.notificationSupport().ReportsClicks
+	seq := notificationSequence(p.notifyProto, n, id, clicks, p.environ)
+	if seq == "" {
+		return
 	}
+	p.execute(seq)
+
+	if userID := cleanNotificationID(n.ID); clicks && userID != "" {
+		p.notifyMu.Lock()
+		if !slices.Contains(p.notifyClickable, userID) {
+			p.notifyClickable = append(p.notifyClickable, userID)
+		}
+		p.notifyMu.Unlock()
+	}
+}
+
+// closeClickableNotifications closes the notifications that would report a
+// click. It's called before the program lets go of the terminal, because a
+// click report arriving after that would be typed into the shell or into the
+// process started by [ExecProcess].
+func (p *Program) closeClickableNotifications() {
+	p.notifyMu.Lock()
+	defer p.notifyMu.Unlock()
+	for _, id := range p.notifyClickable {
+		p.execute(ansi.DesktopNotification("", "i="+id, "p=close"))
+	}
+	p.notifyClickable = nil
 }
