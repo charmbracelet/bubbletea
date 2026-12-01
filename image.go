@@ -56,6 +56,23 @@ type Image struct {
 	// Fit is how the picture fills its box. The zero value, [FitContain],
 	// shows the whole picture.
 	Fit Fit
+
+	// Clip limits the image to these cells, counted from the view's top-left
+	// cell like X and Y. Use it to keep an image inside a scrolled viewport
+	// or a panel smaller than the image. The zero value means no limit.
+	//
+	// Note that the intersection of rectangles that don't overlap is the
+	// zero rectangle, which means no limit: leave an image that's entirely
+	// outside its container out of the view.
+	//
+	// Example:
+	//
+	//	```go
+	//	// A viewport at rows 2 to 12, scrolled down by m.offset rows.
+	//	viewport := image.Rect(0, 2, 40, 12)
+	//	img := tea.Image{Image: m.chart, Y: 2 - m.offset, Width: 40, Height: 20, Clip: viewport}
+	//	```
+	Clip image.Rectangle
 }
 
 // Fit is how an [Image] fills its box.
