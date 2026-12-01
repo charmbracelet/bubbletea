@@ -347,6 +347,7 @@ func notificationSequence(proto notifyProtocol, n Notification, id string, click
 			meta = append(meta, "u=0")
 		case UrgencyHigh:
 			meta = append(meta, "u=2")
+		case UrgencyNormal:
 		}
 		seq = ansi.DesktopNotification(encodeNotificationText(title), meta...)
 		if body != "" {
