@@ -271,6 +271,31 @@ there are [Go Docs][docs].
 [examples]: https://github.com/charmbracelet/bubbletea/tree/main/examples
 [docs]: https://pkg.go.dev/charm.land/bubbletea/v2?tab=doc
 
+## Desktop Notifications
+
+Return `tea.Notify` from `Update` to show a desktop notification, for example
+when a long task finishes while the user is in another window:
+
+```go
+case buildDoneMsg:
+    return m, tea.Notify("Build finished", "3 tests failed")
+```
+
+Bubble Tea picks the right escape sequence for the terminal: Kitty's OSC 99,
+the OSC 777 used by Ghostty, WezTerm, foot, urxvt and VTE terminals, or
+iTerm2's OSC 9 (also Windows Terminal). It asks the terminal at startup and
+falls back to environment variables such as `TERM_PROGRAM`. Where nothing is
+supported, `Notify` does nothing and prints nothing. Inside tmux the
+notification is passed through to the outer terminal, which needs
+`set -g allow-passthrough on`.
+
+Use `tea.SendNotification` with a `tea.Notification` for more options: an
+`ID` to get a `tea.NotificationClickedMsg` when the user clicks it (Kitty
+only), `OnlyWhenUnfocused` to skip it while the user is looking at the
+terminal, and `Urgency`. See the [notify example][notify].
+
+[notify]: https://github.com/charmbracelet/bubbletea/tree/main/examples/notify
+
 ## Debugging
 
 ### Debugging with Delve
