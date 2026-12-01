@@ -170,10 +170,12 @@ func (p ImageProtocol) String() string {
 
 // ImageSupportMsg reports how the terminal draws images. Bubble Tea checks
 // the terminal once, the first time a view has an image or when you ask with
-// [RequestImageSupport], and then sends this message.
+// [RequestImageSupport], and then sends this message. It's sent again when
+// the size of a cell changes, for example with the font size.
 //
 // Images work without it: use it to adapt your program, for example to show
-// a smaller image when it would be drawn with half-blocks.
+// a smaller image when it would be drawn with half-blocks, or to size an
+// image's box to its picture.
 //
 // Example:
 //
@@ -186,6 +188,9 @@ func (p ImageProtocol) String() string {
 //	  switch msg := msg.(type) {
 //	  case tea.ImageSupportMsg:
 //	    m.sharp = msg.Protocol != tea.ImageProtocolHalfBlocks
+//	    // About the rows a picture 30 cells wide needs.
+//	    b := m.photo.Bounds()
+//	    m.rows = 30 * msg.CellWidth * b.Dy() / (b.Dx() * msg.CellHeight)
 //	  }
 //	  return m, nil
 //	}
@@ -193,6 +198,11 @@ func (p ImageProtocol) String() string {
 type ImageSupportMsg struct {
 	// Protocol is how images are drawn. It's never [ImageProtocolAuto].
 	Protocol ImageProtocol
+
+	// CellWidth and CellHeight are the size of a cell in pixels, which gives
+	// the shape of an image's box in cells. When the terminal doesn't tell,
+	// they're 10 and 20, which Bubble Tea also uses before this message.
+	CellWidth, CellHeight int
 }
 
 // requestImageSupportMsg is an internal message that starts the image support

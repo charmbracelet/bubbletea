@@ -453,15 +453,22 @@ type imageTerminal struct {
 	input   io.Writer
 	replies string
 	sent    bool
+	later   []string // answers to the cell size queries after the first
 }
 
 func (f *imageTerminal) Write(b []byte) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.out.Write(b)
-	if !f.sent && bytes.Contains(b, []byte("\x1b[16t")) {
-		f.sent = true
-		_, _ = io.WriteString(f.input, f.replies)
+	if bytes.Contains(b, []byte("\x1b[16t")) {
+		switch {
+		case !f.sent:
+			f.sent = true
+			_, _ = io.WriteString(f.input, f.replies)
+		case len(f.later) > 0:
+			_, _ = io.WriteString(f.input, f.later[0])
+			f.later = f.later[1:]
+		}
 	}
 	return len(b), nil
 }
@@ -496,7 +503,7 @@ func TestImageSupportQuery(t *testing.T) {
 	t.Parallel()
 	const (
 		kittyOK  = "\x1b_Gi=7577;OK\x1b\\"
-		cellSize = "\x1b[6;20;10t"
+		cellSize = "\x1b[6;22;11t"
 	)
 	for _, tt := range []struct {
 		name    string
@@ -537,8 +544,8 @@ func TestImageSupportQuery(t *testing.T) {
 
 			select {
 			case msg := <-m.support:
-				if msg.Protocol != tt.want {
-					t.Errorf("protocol = %s, want %s", msg.Protocol, tt.want)
+				if msg.Protocol != tt.want || msg.CellWidth != 11 || msg.CellHeight != 22 {
+					t.Errorf("support = %+v, want %s with 11×22 cells", msg, tt.want)
 				}
 			case <-time.After(5 * time.Second):
 				t.Fatalf("no ImageSupportMsg; output %q", term.String())
@@ -551,8 +558,8 @@ func TestImageSupportQuery(t *testing.T) {
 			r.mu.Lock()
 			caps := r.imgCaps
 			r.mu.Unlock()
-			if caps.protocol != tt.want || caps.cellW != 10 || caps.cellH != 20 {
-				t.Errorf("renderer caps = %+v, want %s with 10×20 cells", caps, tt.want)
+			if caps.protocol != tt.want || caps.cellW != 11 || caps.cellH != 22 {
+				t.Errorf("renderer caps = %+v, want %s with 11×22 cells", caps, tt.want)
 			}
 			if inTmux := strings.Contains(strings.Join(tt.env, " "), "TMUX="); caps.tmux != inTmux {
 				t.Errorf("renderer caps tmux = %v, want %v", caps.tmux, inTmux)
@@ -792,4 +799,58 @@ func TestImagesKey(t *testing.T) {
 	it = newImageTest(t, ImageProtocolKitty, 10, 3)
 	it.frame("draw", frame(0, ""))
 	mustContain(t, "new value", it.frame("new value", frame(0, "")), kittyUploadSeq)
+}
+
+type cellSizeModel struct {
+	support chan ImageSupportMsg
+	n       int
+}
+
+func (m cellSizeModel) Init() Cmd { return RequestImageSupport }
+
+func (m cellSizeModel) Update(msg Msg) (Model, Cmd) {
+	if msg, ok := msg.(ImageSupportMsg); ok {
+		m.support <- msg
+		m.n++
+		if m.n == 1 {
+			// The font got bigger.
+			return m, func() Msg { return WindowSizeMsg{Width: 8, Height: 2} }
+		}
+		return m, Quit
+	}
+	return m, nil
+}
+
+func (m cellSizeModel) View() View { return NewView("") }
+
+// The cell size is sent again when it changes.
+func TestImageSupportCellSizeChange(t *testing.T) {
+	t.Parallel()
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	term := &imageTerminal{input: pw, replies: "\x1b[6;20;10t\x1b[?62;22c", later: []string{"\x1b[6;25;12t"}}
+	m := cellSizeModel{support: make(chan ImageSupportMsg, 2)}
+	p := NewProgram(m,
+		WithContext(t.Context()),
+		WithInput(pr),
+		WithOutput(term),
+		WithEnvironment([]string{"TERM=xterm-256color"}),
+		WithWindowSize(10, 3),
+		WithoutSignals(),
+	)
+	go func() { _, _ = p.Run() }()
+	for _, want := range []ImageSupportMsg{
+		{Protocol: ImageProtocolHalfBlocks, CellWidth: 10, CellHeight: 20},
+		{Protocol: ImageProtocolHalfBlocks, CellWidth: 12, CellHeight: 25},
+	} {
+		select {
+		case got := <-m.support:
+			if got != want {
+				t.Errorf("got %+v, want %+v", got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no %+v; output %q", want, term.String())
+		}
+	}
+	p.Wait()
 }

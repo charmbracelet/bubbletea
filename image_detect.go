@@ -42,6 +42,8 @@ type imageQuery struct {
 	da1     int    // the primary device attributes answers so far
 	da1Want int    // the primary device attributes answers expected
 
+	sent ImageSupportMsg // the last result sent to the model
+
 	cellW, cellH int // the cell size in pixels, from CSI 16 t
 	pxW, pxH     int // the window size in pixels, from CSI 14 t
 	cols, rows   int // the window size in cells
@@ -67,7 +69,8 @@ func (p *Program) startImageQuery(answer bool) {
 		return
 	case imageQueryDone:
 		if answer {
-			go p.Send(ImageSupportMsg{Protocol: q.protocol})
+			msg := q.support()
+			go p.Send(msg)
 		}
 		return
 	}
@@ -164,25 +167,41 @@ func (p *Program) finishImageQuery() {
 		q.protocol = chooseImageProtocol(p.environ, profile, q.kitty, q.sixel, q.name)
 	}
 	p.updateImageCaps()
-	go p.Send(ImageSupportMsg{Protocol: q.protocol})
 }
 
-// updateImageCaps tells the renderer how to draw images, once the check is
-// done.
+// updateImageCaps tells the renderer how to draw images, and the model when
+// that changed, once the check is done.
 func (p *Program) updateImageCaps() {
 	q := &p.imgQuery
-	if q.state != imageQueryDone || p.renderer == nil {
+	if q.state != imageQueryDone {
 		return
 	}
-	c := imageCaps{protocol: q.protocol, tmux: multiplexer(p.environ) == muxTmux}
+	msg := q.support()
+	if p.renderer != nil {
+		p.renderer.setImageCaps(imageCaps{
+			protocol: msg.Protocol,
+			cellW:    msg.CellWidth,
+			cellH:    msg.CellHeight,
+			tmux:     multiplexer(p.environ) == muxTmux,
+		})
+		p.wakeRenderer()
+	}
+	if msg != q.sent {
+		q.sent = msg
+		go p.Send(msg)
+	}
+}
+
+// support returns the result of the check.
+func (q *imageQuery) support() ImageSupportMsg {
+	msg := ImageSupportMsg{Protocol: q.protocol, CellWidth: defaultCellWidth, CellHeight: defaultCellHeight}
 	switch {
 	case q.cellW > 0 && q.cellH > 0:
-		c.cellW, c.cellH = q.cellW, q.cellH
-	case q.pxW > 0 && q.pxH > 0 && q.cols > 0 && q.rows > 0:
-		c.cellW, c.cellH = q.pxW/q.cols, q.pxH/q.rows
+		msg.CellWidth, msg.CellHeight = q.cellW, q.cellH
+	case q.cols > 0 && q.rows > 0 && q.pxW >= q.cols && q.pxH >= q.rows:
+		msg.CellWidth, msg.CellHeight = q.pxW/q.cols, q.pxH/q.rows
 	}
-	p.renderer.setImageCaps(c)
-	p.wakeRenderer()
+	return msg
 }
 
 // chooseImageProtocol picks the best way to draw images from what the
