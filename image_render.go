@@ -129,7 +129,7 @@ func (s *cursedRenderer) layoutImages(imgs []Image, top int) (gone []*screenImag
 			e = &screenImage{img: im.Image, fit: im.Fit, cols: cols, rows: rows, cellW: cw, cellH: ch}
 		}
 		box := uv.Rect(im.X, im.Y-top, cols, rows)
-		e.vis = box.Intersect(bounds)
+		e.vis = box.Intersect(imageBounds(im, bounds, top))
 		e.off = e.vis.Min.Sub(box.Min)
 		s.images = append(s.images, e)
 	}
@@ -139,6 +139,16 @@ func (s *cursedRenderer) layoutImages(imgs []Image, top int) (gone []*screenImag
 		}
 	}
 	return gone
+}
+
+// imageBounds returns the cells of the screen an image may cover: bounds,
+// limited to the image's clip. top is the number of view rows above the
+// screen.
+func imageBounds(im Image, bounds uv.Rectangle, top int) uv.Rectangle {
+	if im.Clip == (image.Rectangle{}) {
+		return bounds
+	}
+	return bounds.Intersect(im.Clip.Sub(image.Pt(0, top)))
 }
 
 // sixelSpareRow reports whether an inline view of the given height needs a
@@ -154,7 +164,8 @@ func (s *cursedRenderer) sixelSpareRow(imgs []Image, height int) bool {
 			continue
 		}
 		cols, rows := imageBox(im, s.imgCaps.cellW, s.imgCaps.cellH, s.width-im.X, s.height-im.Y)
-		if im.Y < height && im.Y+rows >= height && im.X < s.width && im.X+cols > 0 {
+		vis := uv.Rect(im.X, im.Y, cols, rows).Intersect(imageBounds(im, uv.Rect(0, 0, s.width, height), 0))
+		if !vis.Empty() && vis.Max.Y == height {
 			return true
 		}
 	}
@@ -571,7 +582,8 @@ func imagesEqual(a, b []Image) bool {
 	}
 	for i := range a {
 		if a[i].X != b[i].X || a[i].Y != b[i].Y || a[i].Width != b[i].Width ||
-			a[i].Height != b[i].Height || a[i].Fit != b[i].Fit || !sameImage(a[i].Image, b[i].Image) {
+			a[i].Height != b[i].Height || a[i].Fit != b[i].Fit || a[i].Clip != b[i].Clip ||
+			!sameImage(a[i].Image, b[i].Image) {
 			return false
 		}
 	}

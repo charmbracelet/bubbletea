@@ -671,3 +671,33 @@ func TestImagesSixelLastRow(t *testing.T) {
 		t.Errorf("inline view is %d rows tall, want 3 and a spare row", h)
 	}
 }
+
+// An image is cut off at its clip, and scrolling it inside the clip moves its
+// placeholders without sending the picture again.
+func TestImagesClipRect(t *testing.T) {
+	t.Parallel()
+	pic := testPicture(4, 8)
+	clip := image.Rect(2, 1, 4, 3)
+	it := newImageTest(t, ImageProtocolKitty, 10, 3)
+
+	s := it.frame("half in the clip", imageView(Image{Image: pic, X: 2, Y: 0, Width: 2, Height: 2, Clip: clip}))
+	mustContain(t, "half in the clip", s, kittyUploadSeq)
+	if c := it.r.cellbuf.CellAt(2, 0); c.Content != "c" {
+		t.Errorf("cell above the clip = %q, want %q", c.Content, "c")
+	}
+	// The visible row is the image's second row.
+	if got, want := it.r.cellbuf.CellAt(2, 1).Content, string([]rune{'\U0010EEEE', '\u030D', '\u0305', '\u030D'}); got != want {
+		t.Errorf("first visible cell = %q, want %q", got, want)
+	}
+
+	s = it.frame("scrolled", imageView(Image{Image: pic, X: 2, Y: 1, Width: 2, Height: 2, Clip: clip}))
+	mustContain(t, "scrolled", s, "\U0010EEEE")
+	mustNotContain(t, "scrolled", s, kittyUploadSeq, kittyDeleteSeq)
+
+	// An empty clip that isn't the zero rectangle hides the image.
+	it.frame("hidden", imageView(Image{Image: pic, X: 2, Y: 1, Width: 2, Height: 2, Clip: image.Rect(5, 5, 5, 5)}))
+	if c := it.r.cellbuf.CellAt(2, 1); c.Content != "k" {
+		t.Errorf("cell of a hidden image = %q, want %q", c.Content, "k")
+	}
+	it.golden()
+}
