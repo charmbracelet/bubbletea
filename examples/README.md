@@ -121,6 +121,16 @@ application.
   Code
 </a>
 
+### Notify
+
+The `notify` example sends desktop notifications after a short delay, with an
+option to only notify when the window isn't focused, and shows when a
+notification is clicked.
+
+<a href="./notify/main.go">
+  Code
+</a>
+
 ### Package Manager
 
 The `package-manager` example shows how to build an interface for a package
