@@ -46,6 +46,7 @@ type imageCaps struct {
 // shown.
 type picture struct {
 	img          image.Image
+	key          string
 	fit          Fit
 	cols, rows   int // the box size, in cells
 	cellW, cellH int // the cell size the canvas was made for
@@ -65,7 +66,16 @@ type picture struct {
 // cw×ch-pixel cells.
 func (p *picture) matches(im Image, cols, rows, cw, ch int) bool {
 	return p.fit == im.Fit && p.cols == cols && p.rows == rows &&
-		p.cellW == cw && p.cellH == ch && sameImage(p.img, im.Image)
+		p.cellW == cw && p.cellH == ch && samePicture(p.img, p.key, im)
+}
+
+// samePicture reports whether im shows the picture img, recognized by key
+// when either is set.
+func samePicture(img image.Image, key string, im Image) bool {
+	if key != "" || im.Key != "" {
+		return key == im.Key
+	}
+	return sameImage(img, im.Image)
 }
 
 // screenImage is an image of a frame, with what the renderer has sent to the
@@ -147,7 +157,7 @@ func (s *cursedRenderer) layoutImages(imgs []Image, top int) (gone []*screenImag
 			}
 		}
 		if p == nil {
-			p = &picture{img: im.Image, fit: im.Fit, cols: cols, rows: rows, cellW: cw, cellH: ch}
+			p = &picture{img: im.Image, key: im.Key, fit: im.Fit, cols: cols, rows: rows, cellW: cw, cellH: ch}
 		}
 
 		// Prefer an image of the last frame at the same cells, which is
@@ -670,7 +680,7 @@ func imagesEqual(a, b []Image) bool {
 	for i := range a {
 		if a[i].X != b[i].X || a[i].Y != b[i].Y || a[i].Width != b[i].Width ||
 			a[i].Height != b[i].Height || a[i].Fit != b[i].Fit || a[i].Clip != b[i].Clip ||
-			!sameImage(a[i].Image, b[i].Image) {
+			!samePicture(a[i].Image, a[i].Key, b[i]) {
 			return false
 		}
 	}

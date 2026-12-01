@@ -772,3 +772,24 @@ func TestImagesKeepBackground(t *testing.T) {
 		})
 	}
 }
+
+// A Key recognizes a picture instead of its value.
+func TestImagesKey(t *testing.T) {
+	t.Parallel()
+	sheet := testPicture(8, 8)
+	frame := func(x int, key string) View {
+		return imageView(Image{Image: sheet.SubImage(image.Rect(x, 0, x+4, 8)), Key: key, X: 2, Width: 2, Height: 2})
+	}
+	it := newImageTest(t, ImageProtocolKitty, 10, 3)
+	mustContain(t, "draw", it.frame("draw", frame(0, "a")), kittyUploadSeq)
+	if s := it.frame("new value, same key", frame(0, "a")); s != "" {
+		t.Errorf("new value, same key: wrote %q", s)
+	}
+	s := it.frame("new key", frame(4, "b"))
+	mustContain(t, "new key", s, kittyUploadSeq, kittyDeleteSeq)
+
+	// Without a key, a new value is a new picture.
+	it = newImageTest(t, ImageProtocolKitty, 10, 3)
+	it.frame("draw", frame(0, ""))
+	mustContain(t, "new value", it.frame("new value", frame(0, "")), kittyUploadSeq)
+}

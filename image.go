@@ -45,8 +45,25 @@ type Image struct {
 	//
 	// Bubble Tea recognizes a picture by its value, so for an image like
 	// *image.RGBA, drawing into it doesn't change what's on screen. To show
-	// different pixels, use a new image.
+	// different pixels, use a new image, or set Key.
 	Image image.Image
+
+	// Key, when set, recognizes the picture instead of its value: images
+	// with the same Key show the same pixels, and the picture is sent to the
+	// terminal again only when the Key changes. Use it when the view makes a
+	// new image value for the same picture every time, such as with
+	// SubImage, or when the picture changes in place.
+	//
+	// Example:
+	//
+	//	```go
+	//	// A frame of an animation, cut from a sprite sheet.
+	//	img := tea.Image{
+	//	  Image: m.sheet.SubImage(m.frameRect()),
+	//	  Key:   fmt.Sprintf("walk-%d", m.frame),
+	//	}
+	//	```
+	Key string
 
 	// X and Y are the column and row of the image's top-left cell, counted
 	// from the view's top-left cell.
