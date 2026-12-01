@@ -40,18 +40,15 @@ type imageCaps struct {
 	tmux bool
 }
 
-// screenImage is an image of a frame, with what the renderer has sent to the
-// terminal for it.
-type screenImage struct {
+// picture is a picture fitted into a box, with what the terminal has of it.
+// The images of a frame with the same picture, box size, fit, and cell size
+// share one, so the picture is fitted and sent once however many times it's
+// shown.
+type picture struct {
 	img          image.Image
 	fit          Fit
 	cols, rows   int // the box size, in cells
 	cellW, cellH int // the cell size the canvas was made for
-
-	// vis are the visible cells of the box in screen coordinates, and off is
-	// the box-relative position of the first one.
-	vis uv.Rectangle
-	off image.Point
 
 	// canvas is the picture fitted into the box, and pic the part of the
 	// canvas the picture covers. Both are made when first needed.
@@ -62,6 +59,24 @@ type screenImage struct {
 	// the foreground of its placeholders.
 	id int
 	fg ansi.IndexedColor
+}
+
+// matches reports whether the picture can show im in a cols×rows box of
+// cw×ch-pixel cells.
+func (p *picture) matches(im Image, cols, rows, cw, ch int) bool {
+	return p.fit == im.Fit && p.cols == cols && p.rows == rows &&
+		p.cellW == cw && p.cellH == ch && sameImage(p.img, im.Image)
+}
+
+// screenImage is an image of a frame, with what the renderer has sent to the
+// terminal for it.
+type screenImage struct {
+	*picture
+
+	// vis are the visible cells of the box in screen coordinates, and off is
+	// the box-relative position of the first one.
+	vis uv.Rectangle
+	off image.Point
 
 	// For Sixel and iTerm2: seq draws the cells seqVis (box-relative), and
 	// drawnAt are the cells the image was last drawn at, if drawn.
@@ -117,20 +132,30 @@ func (s *cursedRenderer) layoutImages(imgs []Image, top int) (gone []*screenImag
 		if cols <= 0 || rows <= 0 {
 			continue
 		}
-		var e *screenImage
-		for i, o := range old {
-			if !used[i] && o.fit == im.Fit && o.cols == cols && o.rows == rows &&
-				o.cellW == cw && o.cellH == ch && sameImage(o.img, im.Image) {
-				used[i], e = true, o
+		box := uv.Rect(im.X, im.Y-top, cols, rows)
+		vis := box.Intersect(imageBounds(im, bounds, top))
+
+		var p *picture
+		for _, e := range slices.Concat(s.images, old) {
+			if e.matches(im, cols, rows, cw, ch) {
+				p = e.picture
 				break
 			}
 		}
-		if e == nil {
-			e = &screenImage{img: im.Image, fit: im.Fit, cols: cols, rows: rows, cellW: cw, cellH: ch}
+		if p == nil {
+			p = &picture{img: im.Image, fit: im.Fit, cols: cols, rows: rows, cellW: cw, cellH: ch}
 		}
-		box := uv.Rect(im.X, im.Y-top, cols, rows)
-		e.vis = box.Intersect(imageBounds(im, bounds, top))
-		e.off = e.vis.Min.Sub(box.Min)
+
+		// Prefer an image of the last frame at the same cells, which is
+		// already drawn, then one that moved, whose drawing may be reused.
+		e := s.reuseImage(old, used, p, vis, true)
+		if e == nil {
+			e = s.reuseImage(old, used, p, vis, false)
+		}
+		if e == nil {
+			e = &screenImage{picture: p}
+		}
+		e.vis, e.off = vis, vis.Min.Sub(box.Min)
 		s.images = append(s.images, e)
 	}
 	for i, o := range old {
@@ -139,6 +164,18 @@ func (s *cursedRenderer) layoutImages(imgs []Image, top int) (gone []*screenImag
 		}
 	}
 	return gone
+}
+
+// reuseImage returns an unused image of the last frame showing p, at the
+// cells vis if same is set, and marks it used.
+func (s *cursedRenderer) reuseImage(old []*screenImage, used []bool, p *picture, vis uv.Rectangle, same bool) *screenImage {
+	for i, o := range old {
+		if !used[i] && o.picture == p && (!same || o.vis == vis) {
+			used[i] = true
+			return o
+		}
+	}
+	return nil
 }
 
 // imageBounds returns the cells of the screen an image may cover: bounds,
@@ -226,17 +263,20 @@ func (s *cursedRenderer) drawImageCells(gone []*screenImage, switchScreen bool) 
 // upload sent while it redraws the window after the switch.
 func (s *cursedRenderer) kittyDeletes(gone []*screenImage, switchScreen bool) string {
 	var dels strings.Builder
+	del := func(p *picture) {
+		if p.id != 0 {
+			dels.WriteString(s.kittyWrap(kittyDelete(p.id)))
+			p.id = 0
+		}
+	}
 	for _, e := range gone {
-		if e.id != 0 {
-			dels.WriteString(s.kittyWrap(kittyDelete(e.id)))
+		if !slices.ContainsFunc(s.images, func(o *screenImage) bool { return o.picture == e.picture }) {
+			del(e.picture)
 		}
 	}
 	if switchScreen && !s.imgCaps.tmux {
 		for _, e := range s.images {
-			if e.id != 0 {
-				dels.WriteString(s.kittyWrap(kittyDelete(e.id)))
-				e.id = 0
-			}
+			del(e.picture)
 		}
 	}
 	return dels.String()
@@ -392,6 +432,7 @@ func (s *cursedRenderer) clearImages() {
 	for _, e := range s.images {
 		if e.id != 0 {
 			_, _ = s.scr.WriteString(s.kittyWrap(kittyDelete(e.id)))
+			e.id = 0
 		}
 		if s.lastView != nil && s.lastView.AltScreen {
 			// Leaving the alt screen takes the images with it.
@@ -454,11 +495,11 @@ func halfBlockCell(top, bottom color.NRGBA) uv.Cell {
 
 // canvasFor returns the picture fitted into the box, with each cell px×py
 // canvas pixels.
-func (e *screenImage) canvasFor(px, py int) *image.NRGBA {
-	if e.canvas == nil || e.canvas.Rect.Dx() != e.cols*px || e.canvas.Rect.Dy() != e.rows*py {
-		e.canvas, e.pic = fitImage(e.img, e.fit, e.cols, e.rows, px, py, e.cellW, e.cellH)
+func (p *picture) canvasFor(px, py int) *image.NRGBA {
+	if p.canvas == nil || p.canvas.Rect.Dx() != p.cols*px || p.canvas.Rect.Dy() != p.rows*py {
+		p.canvas, p.pic = fitImage(p.img, p.fit, p.cols, p.rows, px, py, p.cellW, p.cellH)
 	}
-	return e.canvas
+	return p.canvas
 }
 
 // overlaySeq returns the cell to draw the cells vis of a Sixel or iTerm2

@@ -701,3 +701,38 @@ func TestImagesClipRect(t *testing.T) {
 	}
 	it.golden()
 }
+
+// Images with the same picture and box share one upload, so a picture cut
+// into pieces around other content is sent once.
+func TestImagesSharedPicture(t *testing.T) {
+	t.Parallel()
+	pic := testPicture(4, 8)
+	piece := func(clip image.Rectangle) Image {
+		return Image{Image: pic, X: 2, Width: 4, Height: 3, Fit: FitStretch, Clip: clip}
+	}
+	left, right := image.Rect(2, 0, 3, 3), image.Rect(5, 0, 6, 3)
+	it := newImageTest(t, ImageProtocolKitty, 10, 3)
+
+	s := it.frame("two pieces", imageView(piece(left), piece(right)))
+	if n := strings.Count(s, kittyUploadSeq); n != 1 {
+		t.Errorf("two pieces: %d uploads, want 1", n)
+	}
+	if c := it.r.cellbuf.CellAt(3, 0); c.Content != "d" {
+		t.Errorf("cell between the pieces = %q, want %q", c.Content, "d")
+	}
+
+	s = it.frame("one piece", imageView(piece(right)))
+	mustNotContain(t, "one piece", s, kittyUploadSeq, kittyDeleteSeq)
+
+	s = it.frame("none", imageView())
+	if n := strings.Count(s, kittyDeleteSeq); n != 1 {
+		t.Errorf("none: %d deletes, want 1", n)
+	}
+	it.golden()
+
+	// With Sixel, each piece is drawn.
+	it = newImageTest(t, ImageProtocolSixel, 10, 3)
+	if n := strings.Count(it.frame("sixel", imageView(piece(left), piece(right))), sixelSeq); n != 2 {
+		t.Errorf("sixel: drew %d pieces, want 2", n)
+	}
+}
