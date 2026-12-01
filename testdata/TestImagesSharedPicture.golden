@@ -1,0 +1,9 @@
+two pieces:
+"\x1b[?25l\x1b_Gf=100,q=2,i=16777217,U=1,c=4,r=3,a=T;<png>\x1b\\\x1b[?2004h\x1b[>4;2m\x1b[>1u\x1b[?u\rab\x1b[38;5;1m\U0010eeee̅̅̍\x1b[mde\x1b[38;5;1m\U0010eeee̅̐̍\x1b[mgh\r\nij\x1b[38;5;1m\U0010eeee̍̅̍\x1b[mlm\x1b[38;5;1m\U0010eeee̍̐̍\x1b[mop\r\nqr\x1b[38;5;1m\U0010eeee̎̅̍\x1b[mtu\x1b[38;5;1m\U0010eeee̎̐̍\x1b[mwx"
+
+one piece:
+"\r\x1b[2Aabcd\r\nijkl\r\nqrst"
+
+none:
+"\x1b_Gq=2,i=16777217,d=I,a=d\x1b\\\x1b[2Aefg\n\x1b[2Dno\n\x1b[2Dvw"
+
