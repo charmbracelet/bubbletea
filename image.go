@@ -8,8 +8,15 @@ import "image"
 // half-block characters instead, so an image shows up everywhere.
 //
 // An image covers its box: the Width×Height cells starting at column X and row
-// Y of the view. Text of the view's Content under the box isn't shown. When
-// images overlap, later ones in [View.Images] are drawn over earlier ones.
+// Y of the view. Text of the view's Content under the box isn't shown, but its
+// background color is: it fills the transparent parts of the picture and the
+// parts of the box the picture doesn't cover. When images overlap, later ones
+// in [View.Images] are drawn over earlier ones.
+//
+// Images are drawn over the text. To show something over part of an image,
+// such as a dialog, show the image several times with the same picture and
+// box, each with a Clip around the part that stays visible. The picture is
+// sent to the terminal once for all of them.
 //
 // Parts of an image outside the view are cut off. In inline mode the view is
 // as tall as its Content, so give the Content enough lines for the image.

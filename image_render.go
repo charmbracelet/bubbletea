@@ -78,6 +78,10 @@ type screenImage struct {
 	vis uv.Rectangle
 	off image.Point
 
+	// under are the backgrounds of the text under the visible cells, row by
+	// row, for half blocks, whose cells have the picture's colors.
+	under []color.Color
+
 	// For Sixel and iTerm2: seq draws the cells seqVis (box-relative), and
 	// drawnAt are the cells the image was last drawn at, if drawn.
 	seq     string
@@ -224,6 +228,7 @@ func (s *cursedRenderer) drawImageCells(gone []*screenImage, switchScreen bool) 
 	}
 
 	for _, e := range s.images {
+		e.under = nil
 		if e.vis.Empty() {
 			continue
 		}
@@ -244,15 +249,61 @@ func (s *cursedRenderer) drawImageCells(gone []*screenImage, switchScreen bool) 
 							kitty.Diacritic(row), kitty.Diacritic(col), kitty.Diacritic(e.id >> 24),
 						}),
 						Width: 1,
-						Style: uv.Style{Fg: e.fg},
+						Style: uv.Style{Fg: e.fg, Bg: s.cellBg(x, y)},
 					})
 				}
 			}
 		default:
-			s.cellbuf.FillArea(&imageCell, e.vis)
+			for y := e.vis.Min.Y; y < e.vis.Max.Y; y++ {
+				for x := e.vis.Min.X; x < e.vis.Max.X; x++ {
+					c := imageCell
+					c.Style.Bg = s.cellBg(x, y)
+					s.cellbuf.SetCell(x, y, &c)
+				}
+			}
 		}
 	}
 	return beforeSwitch
+}
+
+// bgAt returns the background of the text under the cell x, y of the image.
+func (e *screenImage) bgAt(s *cursedRenderer, x, y int) color.Color {
+	if e.under != nil {
+		return e.under[(y-e.vis.Min.Y)*e.vis.Dx()+x-e.vis.Min.X]
+	}
+	return s.cellBg(x, y)
+}
+
+// cellBg returns the background of a cell of the screen buffer. Images keep
+// it, so it shows through their transparent parts.
+func (s *cursedRenderer) cellBg(x, y int) color.Color {
+	if c := s.cellbuf.CellAt(x, y); c != nil {
+		return c.Style.Bg
+	}
+	return nil
+}
+
+// eraseImage erases the cells of an image on screen to the background of the
+// text under it. The text renderer leaves the pen reset, and so does this.
+func (s *cursedRenderer) eraseImage(e *screenImage) {
+	r := e.vis
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		for x := r.Min.X; x < r.Max.X; {
+			bg := e.bgAt(s, x, y)
+			n := 1
+			for x+n < r.Max.X && colorEqual(e.bgAt(s, x+n, y), bg) {
+				n++
+			}
+			s.scr.MoveTo(x, y)
+			if bg != nil {
+				st := uv.ConvertStyle(uv.Style{Bg: bg}, s.profile)
+				_, _ = s.scr.WriteString(st.String() + ansi.EraseCharacter(n) + ansi.ResetStyle)
+			} else {
+				_, _ = s.scr.WriteString(ansi.EraseCharacter(n))
+			}
+			x += n
+		}
+	}
 }
 
 // kittyDeletes returns the sequence deleting the Kitty images that are gone.
@@ -328,10 +379,7 @@ func (s *cursedRenderer) drawImagesOver(gone []*screenImage, prev map[int]uv.Lin
 	// the transparent parts of the new ones, so they're cleared first.
 	for i, e := range s.images {
 		if redraw[i] && !erased {
-			for y := e.vis.Min.Y; y < e.vis.Max.Y; y++ {
-				s.scr.MoveTo(e.vis.Min.X, y)
-				_, _ = s.scr.WriteString(ansi.EraseCharacter(e.vis.Dx()))
-			}
+			s.eraseImage(e)
 		}
 	}
 
@@ -438,10 +486,7 @@ func (s *cursedRenderer) clearImages() {
 			// Leaving the alt screen takes the images with it.
 			continue
 		}
-		for y := e.vis.Min.Y; y < e.vis.Max.Y; y++ {
-			s.scr.MoveTo(e.vis.Min.X, y)
-			_, _ = s.scr.WriteString(ansi.EraseCharacter(e.vis.Dx()))
-		}
+		s.eraseImage(e)
 	}
 	s.images = nil
 }
@@ -461,23 +506,35 @@ func (s *cursedRenderer) hasImagesOver() bool {
 
 // drawHalfBlocks writes the cells of an image drawn with half blocks.
 func (s *cursedRenderer) drawHalfBlocks(e *screenImage) {
+	under := make([]color.Color, 0, e.vis.Dx()*e.vis.Dy())
+	for y := e.vis.Min.Y; y < e.vis.Max.Y; y++ {
+		for x := e.vis.Min.X; x < e.vis.Max.X; x++ {
+			under = append(under, s.cellBg(x, y))
+		}
+	}
+	e.under = under
 	if s.profile <= colorprofile.Ascii {
 		// Without colors, half blocks would only show their shape.
-		s.cellbuf.FillArea(&uv.EmptyCell, e.vis)
+		for y := e.vis.Min.Y; y < e.vis.Max.Y; y++ {
+			for x := e.vis.Min.X; x < e.vis.Max.X; x++ {
+				s.cellbuf.SetCell(x, y, &uv.Cell{Content: " ", Width: 1, Style: uv.Style{Bg: e.bgAt(s, x, y)}})
+			}
+		}
 		return
 	}
 	canvas := e.canvasFor(1, 2)
 	for y := e.vis.Min.Y; y < e.vis.Max.Y; y++ {
 		for x := e.vis.Min.X; x < e.vis.Max.X; x++ {
 			cx, cy := x-e.vis.Min.X+e.off.X, 2*(y-e.vis.Min.Y+e.off.Y)
-			c := halfBlockCell(canvas.NRGBAAt(cx, cy), canvas.NRGBAAt(cx, cy+1))
+			c := halfBlockCell(canvas.NRGBAAt(cx, cy), canvas.NRGBAAt(cx, cy+1), e.bgAt(s, x, y))
 			s.cellbuf.SetCell(x, y, &c)
 		}
 	}
 }
 
-// halfBlockCell returns a cell showing two pixels, one above the other.
-func halfBlockCell(top, bottom color.NRGBA) uv.Cell {
+// halfBlockCell returns a cell showing two pixels, one above the other, with
+// bg showing through the transparent ones.
+func halfBlockCell(top, bottom color.NRGBA, bg color.Color) uv.Cell {
 	const opaque = 0x80
 	t, b := top.A >= opaque, bottom.A >= opaque
 	top.A, bottom.A = 0xff, 0xff
@@ -485,11 +542,11 @@ func halfBlockCell(top, bottom color.NRGBA) uv.Cell {
 	case t && b:
 		return uv.Cell{Content: "▀", Width: 1, Style: uv.Style{Fg: top, Bg: bottom}}
 	case t:
-		return uv.Cell{Content: "▀", Width: 1, Style: uv.Style{Fg: top}}
+		return uv.Cell{Content: "▀", Width: 1, Style: uv.Style{Fg: top, Bg: bg}}
 	case b:
-		return uv.Cell{Content: "▄", Width: 1, Style: uv.Style{Fg: bottom}}
+		return uv.Cell{Content: "▄", Width: 1, Style: uv.Style{Fg: bottom, Bg: bg}}
 	default:
-		return uv.EmptyCell
+		return uv.Cell{Content: " ", Width: 1, Style: uv.Style{Bg: bg}}
 	}
 }
 
