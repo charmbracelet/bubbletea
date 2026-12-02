@@ -196,8 +196,11 @@ func (s *cursedRenderer) reuseImage(old []*screenImage, used []bool, p *picture,
 // limited to the image's clip. top is the number of view rows above the
 // screen.
 func imageBounds(im Image, bounds uv.Rectangle, top int) uv.Rectangle {
-	if im.Clip == (image.Rectangle{}) {
+	if im.Clip == nil {
 		return bounds
+	}
+	if im.Clip.Empty() {
+		return image.Rectangle{}
 	}
 	return bounds.Intersect(im.Clip.Sub(image.Pt(0, top)))
 }
@@ -679,12 +682,20 @@ func imagesEqual(a, b []Image) bool {
 	}
 	for i := range a {
 		if a[i].X != b[i].X || a[i].Y != b[i].Y || a[i].Width != b[i].Width ||
-			a[i].Height != b[i].Height || a[i].Fit != b[i].Fit || a[i].Clip != b[i].Clip ||
+			a[i].Height != b[i].Height || a[i].Fit != b[i].Fit || !sameClip(a[i].Clip, b[i].Clip) ||
 			!samePicture(a[i].Image, a[i].Key, b[i]) {
 			return false
 		}
 	}
 	return true
+}
+
+// sameClip reports whether two clips are the same.
+func sameClip(a, b *image.Rectangle) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 // imageBox returns the size of an image's box in cells, for cells of cw×ch
