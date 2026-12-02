@@ -1119,3 +1119,81 @@ func TestTeaRunReturnsPrintWriteError(t *testing.T) {
 		t.Fatalf("expected the print's write error, got %v", err)
 	}
 }
+
+type mouseCmdModel struct {
+	clicked chan struct{}
+	release chan struct{}
+	pinged  chan struct{}
+}
+
+type mouseCmdPingMsg struct{}
+
+func (m *mouseCmdModel) Init() Cmd { return nil }
+
+func (m *mouseCmdModel) Update(msg Msg) (Model, Cmd) {
+	if _, ok := msg.(mouseCmdPingMsg); ok {
+		close(m.pinged)
+	}
+	return m, nil
+}
+
+func (m *mouseCmdModel) View() View {
+	v := NewView("click me")
+	v.OnMouse = func(MouseMsg) Cmd {
+		return func() Msg {
+			select {
+			case m.clicked <- struct{}{}:
+			default:
+			}
+			<-m.release
+			return nil
+		}
+	}
+	return v
+}
+
+func TestTeaMouseCmdDoesNotBlockEventLoop(t *testing.T) {
+	t.Parallel()
+
+	m := &mouseCmdModel{
+		clicked: make(chan struct{}, 1),
+		release: make(chan struct{}),
+		pinged:  make(chan struct{}),
+	}
+	var buf bytes.Buffer
+	p := NewProgram(m, WithInput(&bytes.Buffer{}), WithOutput(&buf))
+
+	errc := make(chan error, 1)
+	go func() {
+		_, err := p.Run()
+		errc <- err
+	}()
+	defer func() {
+		close(m.release)
+		p.Quit()
+		if err := <-errc; err != nil {
+			t.Error(err)
+		}
+	}()
+
+	// OnMouse is only known once the view has been flushed, so keep
+	// clicking until its Cmd runs.
+	deadline := time.After(3 * time.Second)
+	for clicked := false; !clicked; {
+		go p.Send(MouseClickMsg{Button: MouseLeft})
+		select {
+		case <-m.clicked:
+			clicked = true
+		case <-time.After(20 * time.Millisecond):
+		case <-deadline:
+			t.Fatal("OnMouse Cmd never ran")
+		}
+	}
+
+	go p.Send(mouseCmdPingMsg{})
+	select {
+	case <-m.pinged:
+	case <-time.After(time.Second):
+		t.Fatal("event loop is blocked while the OnMouse Cmd runs")
+	}
+}
