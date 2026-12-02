@@ -875,3 +875,21 @@ func TestImagesNaturalSizeScroll(t *testing.T) {
 		mustNotContain(t, "scrolled", s, kittyUploadSeq)
 	}
 }
+
+// Adding a piece of a picture doesn't redraw the pieces that stay where they
+// are.
+func TestImagesAddPiece(t *testing.T) {
+	t.Parallel()
+	pic := testPicture(4, 8)
+	piece := func(clip image.Rectangle) Image {
+		return Image{Image: pic, X: 2, Width: 2, Height: 3, Fit: FitStretch, Clip: &clip}
+	}
+	// One row each, so text changes on one row don't touch the others.
+	a, b, c := image.Rect(0, 0, 10, 1), image.Rect(0, 1, 10, 2), image.Rect(0, 2, 10, 3)
+	it := newImageTest(t, ImageProtocolSixel, 10, 4)
+	it.r.setImageCaps(imageCaps{protocol: ImageProtocolSixel, cellW: 2, cellH: 6})
+	it.frame("two pieces", imageView(piece(b), piece(c)))
+	if n := strings.Count(it.frame("a third in front", imageView(piece(a), piece(b), piece(c))), sixelSeq); n != 1 {
+		t.Errorf("a third in front: drew %d pieces, want 1", n)
+	}
+}
