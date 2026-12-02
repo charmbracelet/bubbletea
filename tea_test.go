@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1160,6 +1161,8 @@ func TestTeaSendWhileRunningAgain(t *testing.T) {
 					return
 				default:
 					p.Send(rerunPingMsg{})
+					// Let the program run on single-threaded targets (wasm).
+					runtime.Gosched()
 				}
 			}
 		}()
