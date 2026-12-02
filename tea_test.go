@@ -1119,3 +1119,61 @@ func TestTeaRunReturnsPrintWriteError(t *testing.T) {
 		t.Fatalf("expected the print's write error, got %v", err)
 	}
 }
+
+type rerunPingMsg struct{}
+
+type rerunModel struct{}
+
+func (m *rerunModel) Init() Cmd { return nil }
+
+func (m *rerunModel) Update(msg Msg) (Model, Cmd) {
+	if _, ok := msg.(rerunPingMsg); ok {
+		return m, Quit
+	}
+	return m, nil
+}
+
+func (m *rerunModel) View() View { return NewView("hello") }
+
+// TestTeaSendWhileRunningAgain checks that Send can be called from another
+// goroutine while the Program is started a second time. Run replaces the run
+// context, which Send reads, so the two must not race.
+func TestTeaSendWhileRunningAgain(t *testing.T) {
+	t.Parallel()
+
+	p := NewProgram(&rerunModel{}, WithInput(&bytes.Buffer{}), WithOutput(&bytes.Buffer{}))
+
+	run := func() {
+		t.Helper()
+		errc := make(chan error, 1)
+		go func() {
+			_, err := p.Run()
+			errc <- err
+		}()
+
+		stop := make(chan struct{})
+		defer close(stop)
+		go func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					p.Send(rerunPingMsg{})
+				}
+			}
+		}()
+
+		select {
+		case err := <-errc:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("Run did not return")
+		}
+	}
+
+	run()
+	run()
+}

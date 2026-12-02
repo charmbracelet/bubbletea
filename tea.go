@@ -556,6 +556,7 @@ type Program struct {
 	writeErrMu   sync.Mutex
 	finished     chan struct{}
 	runMu        sync.Mutex
+	ctxMu        sync.Mutex // guards ctx, which Run replaces while Send may read it
 	shutdownOnce sync.Once
 	started      atomic.Bool
 
@@ -1120,7 +1121,9 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 	// [Program.Kill] issued before the program started, which works by
 	// cancelling the context created in NewProgram.
 	if p.ranOnce {
+		p.ctxMu.Lock()
 		p.ctx, p.cancel = context.WithCancel(p.externalCtx)
+		p.ctxMu.Unlock()
 		p.errs = make(chan error, 1)
 		p.shutdownOnce = sync.Once{}
 		p.writeErrMu.Lock()
@@ -1341,8 +1344,12 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 // If the program has already been terminated this will be a no-op, so it's safe
 // to send messages after the program has exited.
 func (p *Program) Send(msg Msg) {
+	p.ctxMu.Lock()
+	ctx := p.ctx
+	p.ctxMu.Unlock()
+
 	select {
-	case <-p.ctx.Done():
+	case <-ctx.Done():
 	case p.msgs <- msg:
 	}
 }
