@@ -962,3 +962,36 @@ func TestImagesBlendBackground(t *testing.T) {
 		t.Errorf("not encoded again over a new background:\n%q\n%q", first, second)
 	}
 }
+
+// The same picture in several places is encoded once.
+func TestImagesSharedSequence(t *testing.T) {
+	t.Parallel()
+	icon := testPicture(2, 6)
+	var imgs []Image
+	for y := range 3 {
+		imgs = append(imgs, Image{Image: icon, X: 0, Y: y, Width: 1, Height: 1, Fit: FitStretch})
+	}
+	it := newImageTest(t, ImageProtocolSixel, 10, 4)
+	it.r.setImageCaps(imageCaps{protocol: ImageProtocolSixel, cellW: 2, cellH: 6})
+	if n := strings.Count(it.frame("three icons", imageView(imgs...)), sixelSeq); n != 3 {
+		t.Fatalf("three icons: drew %d, want 3", n)
+	}
+	p := it.r.images[0].picture
+	for _, e := range it.r.images {
+		if e.picture != p {
+			t.Fatal("the icons don't share a picture")
+		}
+	}
+	if len(p.seqs) != 1 {
+		t.Errorf("encoded %d sequences, want 1", len(p.seqs))
+	}
+
+	// Sequences no image uses anymore are dropped: on a new background, the
+	// icons are encoded again, once.
+	v := NewView("\x1b[48;2;255;0;0m \x1b[m\n\x1b[48;2;255;0;0m \x1b[m\n\x1b[48;2;255;0;0m \x1b[m")
+	v.Images = imgs
+	it.frame("red", v)
+	if p := it.r.images[0].picture; len(p.seqs) != 1 {
+		t.Errorf("on a new background: %d sequences, want 1", len(p.seqs))
+	}
+}
