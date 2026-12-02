@@ -142,7 +142,7 @@ func (s *cursedRenderer) layoutImages(imgs []Image, top int) (gone []*screenImag
 		if im.Image == nil {
 			continue
 		}
-		cols, rows := imageBox(im, cw, ch, s.width-im.X, s.height-im.Y)
+		cols, rows := imageBox(im, cw, ch, s.width, s.height)
 		if cols <= 0 || rows <= 0 {
 			continue
 		}
@@ -217,7 +217,7 @@ func (s *cursedRenderer) sixelSpareRow(imgs []Image, height int) bool {
 		if im.Image == nil {
 			continue
 		}
-		cols, rows := imageBox(im, s.imgCaps.cellW, s.imgCaps.cellH, s.width-im.X, s.height-im.Y)
+		cols, rows := imageBox(im, s.imgCaps.cellW, s.imgCaps.cellH, s.width, s.height)
 		vis := uv.Rect(im.X, im.Y, cols, rows).Intersect(imageBounds(im, uv.Rect(0, 0, s.width, height), 0))
 		if !vis.Empty() && vis.Max.Y == height {
 			return true

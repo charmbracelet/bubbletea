@@ -383,6 +383,7 @@ func TestImageBox(t *testing.T) {
 		{"height set", Image{Height: 5}, 80, 24, 20, 5},
 		{"natural", Image{}, 80, 24, 20, 5},
 		{"natural, too wide", Image{}, 10, 24, 10, 3},
+		{"natural, scrolled", Image{X: -5, Y: -40}, 80, 24, 20, 5},
 		{"negative", Image{Width: -3}, 80, 24, 20, 5},
 	} {
 		tt.img.Image = pic
@@ -861,4 +862,16 @@ func TestImageSupportCellSizeChange(t *testing.T) {
 		}
 	}
 	p.Wait()
+}
+
+// A natural-size image keeps its size as it scrolls.
+func TestImagesNaturalSizeScroll(t *testing.T) {
+	t.Parallel()
+	pic := testPicture(40, 160) // 20×40 cells of 2×4 pixels
+	it := newImageTest(t, ImageProtocolKitty, 10, 3)
+	mustContain(t, "top", it.frame("top", imageView(Image{Image: pic})), kittyUploadSeq, "c=2,r=3")
+	for y := -1; y >= -5; y-- {
+		s := it.frame(fmt.Sprintf("scrolled %d", y), imageView(Image{Image: pic, Y: y}))
+		mustNotContain(t, "scrolled", s, kittyUploadSeq)
+	}
 }

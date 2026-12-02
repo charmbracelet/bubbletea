@@ -73,8 +73,9 @@ type Image struct {
 	//
 	// When only one of them is set, the other one follows the picture's
 	// aspect ratio. When both are zero, the image is shown at its natural
-	// size, one picture pixel per screen pixel, and made smaller if it
-	// doesn't fit on the screen from X and Y.
+	// size, one picture pixel per screen pixel, and made smaller if it's
+	// bigger than the screen. Its size doesn't depend on X and Y, so it
+	// stays the same as it scrolls.
 	Width, Height int
 
 	// Fit is how the picture fills its box. The zero value, [FitContain],
