@@ -893,3 +893,33 @@ func TestImagesAddPiece(t *testing.T) {
 		t.Errorf("a third in front: drew %d pieces, want 1", n)
 	}
 }
+
+// ImageSize gives the box Bubble Tea draws, with the same rounding.
+func TestImageSupportImageSize(t *testing.T) {
+	t.Parallel()
+	pic := testPicture(100, 77)
+	msg := ImageSupportMsg{CellWidth: 10, CellHeight: 20}
+	for _, tt := range []struct {
+		w, h, cols, rows int
+	}{
+		{30, 0, 30, 12}, // 11.55 rows, rounded
+		{0, 12, 31, 12},
+		{0, 0, 10, 4},
+		{7, 3, 7, 3},
+	} {
+		cols, rows := msg.ImageSize(pic, tt.w, tt.h)
+		if cols != tt.cols || rows != tt.rows {
+			t.Errorf("ImageSize(%d, %d) = %d×%d, want %d×%d", tt.w, tt.h, cols, rows, tt.cols, tt.rows)
+		}
+		if tt.w == 0 && tt.h == 0 {
+			continue
+		}
+		wc, wr := imageBox(Image{Image: pic, Width: tt.w, Height: tt.h}, 10, 20, 80, 24)
+		if cols != wc || rows != wr {
+			t.Errorf("ImageSize(%d, %d) = %d×%d, the renderer draws %d×%d", tt.w, tt.h, cols, rows, wc, wr)
+		}
+	}
+	if cols, rows := (ImageSupportMsg{}).ImageSize(pic, 30, 0); cols != 30 || rows != 12 {
+		t.Errorf("zero message: %d×%d, want the default cell size's 30×12", cols, rows)
+	}
+}

@@ -187,9 +187,8 @@ func (p ImageProtocol) String() string {
 //	  switch msg := msg.(type) {
 //	  case tea.ImageSupportMsg:
 //	    m.sharp = msg.Protocol != tea.ImageProtocolHalfBlocks
-//	    // About the rows a picture 30 cells wide needs.
-//	    b := m.photo.Bounds()
-//	    m.rows = 30 * msg.CellWidth * b.Dy() / (b.Dx() * msg.CellHeight)
+//	    // The rows to leave for a picture 30 cells wide.
+//	    _, m.rows = msg.ImageSize(m.photo, 30, 0)
 //	  }
 //	  return m, nil
 //	}
@@ -202,6 +201,29 @@ type ImageSupportMsg struct {
 	// the shape of an image's box in cells. When the terminal doesn't tell,
 	// they're 10 and 20, which Bubble Tea also uses before this message.
 	CellWidth, CellHeight int
+}
+
+// ImageSize returns the size in cells of the box of an [Image] showing img
+// with the given Width and Height, the same way Bubble Tea works it out. Use
+// it to leave room for an image when only one of Width and Height is set.
+//
+// When both are zero, it returns the picture's natural size. Bubble Tea also
+// makes a natural-size image smaller when it's bigger than the screen.
+//
+// Example:
+//
+//	```go
+//	cols, rows := msg.ImageSize(m.photo, 30, 0) // cols is 30
+//	```
+func (m ImageSupportMsg) ImageSize(img image.Image, width, height int) (cols, rows int) {
+	cw, ch := m.CellWidth, m.CellHeight
+	if cw <= 0 || ch <= 0 {
+		cw, ch = defaultCellWidth, defaultCellHeight
+	}
+	if img == nil {
+		return 0, 0
+	}
+	return imageBox(Image{Image: img, Width: width, Height: height}, cw, ch, 0, 0)
 }
 
 // requestImageSupportMsg is an internal message that starts the image support
