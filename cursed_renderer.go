@@ -820,6 +820,12 @@ func (s *cursedRenderer) render(v View) {
 		v.ProgramResume = &ProgramResume{Args: slices.Clone(pr.Args), Dir: pr.Dir}
 	}
 	v.Images = slices.Clone(v.Images)
+	for i, im := range v.Images {
+		if im.Clip != nil {
+			c := *im.Clip
+			v.Images[i].Clip = &c
+		}
+	}
 	s.view = v
 	s.viewStale = false
 }

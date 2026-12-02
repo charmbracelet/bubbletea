@@ -7,3 +7,9 @@ scrolled:
 hidden:
 "\r\x1bMijklm\r\nqrstu"
 
+shown:
+"\r\x1bMij\x1b[38;5;1m\U0010eeee̅̅̍\U0010eeee̅̍̍\x1b[mm\r\nqr\x1b[38;5;1m\U0010eeee̍̅̍\U0010eeee̍̍̍\x1b[mu"
+
+clip changed in place:
+"\r\x1bMijklm\r\nqrstu"
+

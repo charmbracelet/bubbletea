@@ -684,7 +684,7 @@ func TestImagesSixelLastRow(t *testing.T) {
 func TestImagesClipRect(t *testing.T) {
 	t.Parallel()
 	pic := testPicture(4, 8)
-	clip := image.Rect(2, 1, 4, 3)
+	clip := &image.Rectangle{Min: image.Pt(2, 1), Max: image.Pt(4, 3)}
 	it := newImageTest(t, ImageProtocolKitty, 10, 3)
 
 	s := it.frame("half in the clip", imageView(Image{Image: pic, X: 2, Y: 0, Width: 2, Height: 2, Clip: clip}))
@@ -701,11 +701,19 @@ func TestImagesClipRect(t *testing.T) {
 	mustContain(t, "scrolled", s, "\U0010EEEE")
 	mustNotContain(t, "scrolled", s, kittyUploadSeq, kittyDeleteSeq)
 
-	// An empty clip that isn't the zero rectangle hides the image.
-	it.frame("hidden", imageView(Image{Image: pic, X: 2, Y: 1, Width: 2, Height: 2, Clip: image.Rect(5, 5, 5, 5)}))
+	// An empty clip, like the intersection of rectangles that don't
+	// overlap, hides the image.
+	empty := clip.Intersect(image.Rect(5, 5, 9, 9))
+	it.frame("hidden", imageView(Image{Image: pic, X: 2, Y: 1, Width: 2, Height: 2, Clip: &empty}))
 	if c := it.r.cellbuf.CellAt(2, 1); c.Content != "k" {
 		t.Errorf("cell of a hidden image = %q, want %q", c.Content, "k")
 	}
+
+	// The renderer keeps its own copy of the clip.
+	v := imageView(Image{Image: pic, X: 2, Y: 1, Width: 2, Height: 2, Clip: clip})
+	it.frame("shown", v)
+	*clip = image.Rect(0, 0, 0, 0)
+	mustContain(t, "clip changed in place", it.frame("clip changed in place", v), "jklm")
 	it.golden()
 }
 
@@ -715,7 +723,7 @@ func TestImagesSharedPicture(t *testing.T) {
 	t.Parallel()
 	pic := testPicture(4, 8)
 	piece := func(clip image.Rectangle) Image {
-		return Image{Image: pic, X: 2, Width: 4, Height: 3, Fit: FitStretch, Clip: clip}
+		return Image{Image: pic, X: 2, Width: 4, Height: 3, Fit: FitStretch, Clip: &clip}
 	}
 	left, right := image.Rect(2, 0, 3, 3), image.Rect(5, 0, 6, 3)
 	it := newImageTest(t, ImageProtocolKitty, 10, 3)
