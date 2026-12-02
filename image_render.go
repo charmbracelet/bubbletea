@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/base64"
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
@@ -92,10 +93,12 @@ type screenImage struct {
 	// row, for half blocks, whose cells have the picture's colors.
 	under []color.Color
 
-	// For Sixel and iTerm2: seq draws the cells seqVis (box-relative), and
-	// drawnAt are the cells the image was last drawn at, if drawn.
+	// For Sixel and iTerm2: seq draws the pixels seqVis (box-relative) over
+	// the backgrounds seqBg, and drawnAt are the cells the image was last
+	// drawn at, if drawn.
 	seq     string
 	seqVis  image.Rectangle
+	seqBg   string
 	drawn   bool
 	drawnAt uv.Rectangle
 }
@@ -422,7 +425,7 @@ func (s *cursedRenderer) drawImagesOver(gone []*screenImage, prev map[int]uv.Lin
 		if s.imgCaps.protocol == ImageProtocolSixel {
 			draw.Max.Y = min(draw.Max.Y, bottom)
 		}
-		if at, seq := e.overlaySeq(s.imgCaps.protocol, draw); seq != "" {
+		if at, seq := e.overlaySeq(s.imgCaps.protocol, draw, s.cellBg); seq != "" {
 			s.scr.MoveTo(at.X, at.Y)
 			_, _ = s.scr.WriteString(ansi.SaveCursor + seq + ansi.RestoreCursor)
 		}
@@ -559,8 +562,15 @@ func (s *cursedRenderer) drawHalfBlocks(e *screenImage) {
 }
 
 // halfBlockCell returns a cell showing two pixels, one above the other, with
-// bg showing through the transparent ones.
+// bg showing through the transparent ones. Without a background, the
+// terminal's own shows through the pixels that are mostly transparent.
 func halfBlockCell(top, bottom color.NRGBA, bg color.Color) uv.Cell {
+	if bg != nil {
+		if top.A == 0 && bottom.A == 0 {
+			return uv.Cell{Content: " ", Width: 1, Style: uv.Style{Bg: bg}}
+		}
+		return uv.Cell{Content: "▀", Width: 1, Style: uv.Style{Fg: blendOver(top, bg), Bg: blendOver(bottom, bg)}}
+	}
 	const opaque = 0x80
 	t, b := top.A >= opaque, bottom.A >= opaque
 	top.A, bottom.A = 0xff, 0xff
@@ -576,6 +586,15 @@ func halfBlockCell(top, bottom color.NRGBA, bg color.Color) uv.Cell {
 	}
 }
 
+// blendOver returns the opaque color of c drawn over bg.
+func blendOver(c color.NRGBA, bg color.Color) color.NRGBA {
+	r, g, b, _ := bg.RGBA()
+	mix := func(fg uint8, bg uint32) uint8 {
+		return uint8((uint32(fg)*uint32(c.A) + bg>>8*uint32(0xff-c.A) + 0x7f) / 0xff) //nolint:gosec // at most 0xff
+	}
+	return color.NRGBA{R: mix(c.R, r), G: mix(c.G, g), B: mix(c.B, b), A: 0xff}
+}
+
 // canvasFor returns the picture fitted into the box, with each cell px×py
 // canvas pixels.
 func (p *picture) canvasFor(px, py int) *image.NRGBA {
@@ -586,8 +605,9 @@ func (p *picture) canvasFor(px, py int) *image.NRGBA {
 }
 
 // overlaySeq returns the cell to draw the cells vis of a Sixel or iTerm2
-// image at, and the sequence drawing them.
-func (e *screenImage) overlaySeq(protocol ImageProtocol, vis uv.Rectangle) (image.Point, string) {
+// image at, and the sequence drawing them. bg returns the background of a
+// cell of the screen.
+func (e *screenImage) overlaySeq(protocol ImageProtocol, vis uv.Rectangle, bg func(x, y int) color.Color) (image.Point, string) {
 	cw, ch := e.cellW, e.cellH
 	canvas := e.canvasFor(cw, ch)
 	rel := vis.Sub(e.vis.Min).Add(e.off) // the cells, relative to the box
@@ -609,12 +629,38 @@ func (e *screenImage) overlaySeq(protocol ImageProtocol, vis uv.Rectangle) (imag
 	if px.Empty() {
 		return at, ""
 	}
-	if e.seq != "" && e.seqVis == px {
+
+	// Sixel has no partial transparency, so the picture is blended into the
+	// background of each cell. iTerm2 terminals blend it themselves.
+	var bgs []color.Color
+	var bgKey strings.Builder
+	if protocol == ImageProtocolSixel {
+		for y := px.Min.Y / ch; y < ceilDiv(px.Max.Y, ch); y++ {
+			for x := px.Min.X / cw; x < ceilDiv(px.Max.X, cw); x++ {
+				c := bg(vis.Min.X+x-rel.Min.X, vis.Min.Y+y-rel.Min.Y)
+				bgs = append(bgs, c)
+				fmt.Fprintf(&bgKey, "%v;", c)
+			}
+		}
+	}
+	if e.seq != "" && e.seqVis == px && e.seqBg == bgKey.String() {
 		return at, e.seq
 	}
 
 	part := image.NewNRGBA(image.Rect(0, 0, px.Dx(), px.Dy()))
 	draw.Draw(part, part.Rect, canvas, px.Min, draw.Src)
+	if bgs != nil {
+		cols := ceilDiv(px.Max.X, cw) - px.Min.X/cw
+		for y := range part.Rect.Dy() {
+			for x := range part.Rect.Dx() {
+				c := part.NRGBAAt(x, y)
+				cx, cy := (px.Min.X+x)/cw-px.Min.X/cw, (px.Min.Y+y)/ch-px.Min.Y/ch
+				if c.A > 0 && c.A < 0xff && bgs[cy*cols+cx] != nil {
+					part.SetNRGBA(x, y, blendOver(c, bgs[cy*cols+cx]))
+				}
+			}
+		}
+	}
 	var buf bytes.Buffer
 	if protocol == ImageProtocolSixel {
 		_ = new(sixel.Encoder).Encode(&buf, part)
@@ -631,7 +677,7 @@ func (e *screenImage) overlaySeq(protocol ImageProtocol, vis uv.Rectangle) (imag
 			Content:           []byte(base64.StdEncoding.EncodeToString(buf.Bytes())),
 		})
 	}
-	e.seqVis = px
+	e.seqVis, e.seqBg = px, bgKey.String()
 	return at, e.seq
 }
 

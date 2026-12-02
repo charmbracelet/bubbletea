@@ -923,3 +923,42 @@ func TestImageSupportImageSize(t *testing.T) {
 		t.Errorf("zero message: %d×%d, want the default cell size's 30×12", cols, rows)
 	}
 }
+
+// Partly transparent pixels are blended into the background under them, when
+// it's known.
+func TestImagesBlendBackground(t *testing.T) {
+	t.Parallel()
+	halfRed := color.NRGBA{R: 0xff, A: 0x80}
+	blue := color.RGBA{B: 0xff, A: 0xff}
+	if got, want := blendOver(halfRed, blue), (color.NRGBA{R: 0x80, B: 0x7f, A: 0xff}); got != want {
+		t.Errorf("blendOver = %v, want %v", got, want)
+	}
+
+	c := halfBlockCell(halfRed, color.NRGBA{}, blue)
+	if c.Content != "▀" || !colorEqual(c.Style.Fg, color.NRGBA{R: 0x80, B: 0x7f, A: 0xff}) || !colorEqual(c.Style.Bg, color.NRGBA{B: 0xff, A: 0xff}) {
+		t.Errorf("half block over blue = %q fg %v bg %v", c.Content, c.Style.Fg, c.Style.Bg)
+	}
+	if c := halfBlockCell(color.NRGBA{}, color.NRGBA{}, blue); c.Content != " " || !colorEqual(c.Style.Bg, blue) {
+		t.Errorf("transparent half block over blue = %q bg %v", c.Content, c.Style.Bg)
+	}
+
+	// A Sixel image is encoded again when the background under it changes.
+	pic := image.NewNRGBA(image.Rect(0, 0, 2, 4))
+	for i := range pic.Pix {
+		pic.Pix[i] = 0x80
+	}
+	panel := func(bg string) View {
+		row := "\x1b[48;2;" + bg + "m    \x1b[m"
+		v := NewView(row + "\n" + row)
+		v.Images = []Image{{Image: pic, X: 1, Width: 1, Height: 1, Fit: FitStretch}}
+		return v
+	}
+	it := newImageTest(t, ImageProtocolSixel, 10, 3)
+	it.r.setImageCaps(imageCaps{protocol: ImageProtocolSixel, cellW: 2, cellH: 6})
+	first := it.frame("blue", panel("0;0;255"))
+	second := it.frame("red", panel("255;0;0"))
+	seq := func(s string) string { return s[strings.Index(s, sixelSeq):] }
+	if !strings.Contains(first, sixelSeq) || !strings.Contains(second, sixelSeq) || seq(first) == seq(second) {
+		t.Errorf("not encoded again over a new background:\n%q\n%q", first, second)
+	}
+}
