@@ -135,9 +135,11 @@ func (s *cursedRenderer) layoutImages(imgs []Image, top int) (gone []*screenImag
 	if s.spareRow {
 		bounds.Max.Y--
 	}
-	old := s.images
-	used := make([]bool, len(old))
-	s.images = nil
+	type placed struct {
+		p        *picture
+		box, vis uv.Rectangle
+	}
+	var next []placed
 	for _, im := range imgs {
 		if im.Image == nil {
 			continue
@@ -150,27 +152,50 @@ func (s *cursedRenderer) layoutImages(imgs []Image, top int) (gone []*screenImag
 		vis := box.Intersect(imageBounds(im, bounds, top))
 
 		var p *picture
-		for _, e := range slices.Concat(s.images, old) {
+		for _, e := range s.images {
 			if e.matches(im, cols, rows, cw, ch) {
 				p = e.picture
 				break
 			}
 		}
+		for _, n := range next {
+			if p == nil && n.p.matches(im, cols, rows, cw, ch) {
+				p = n.p
+			}
+		}
 		if p == nil {
 			p = &picture{img: im.Image, key: im.Key, fit: im.Fit, cols: cols, rows: rows, cellW: cw, cellH: ch}
 		}
+		next = append(next, placed{p, box, vis})
+	}
 
-		// Prefer an image of the last frame at the same cells, which is
-		// already drawn, then one that moved, whose drawing may be reused.
-		e := s.reuseImage(old, used, p, vis, true)
-		if e == nil {
-			e = s.reuseImage(old, used, p, vis, false)
+	// Images keep the image of the last frame at the same cells, which is
+	// already drawn, and only then take one that moved, whose drawing may
+	// be reused. Doing all exact matches first keeps an added image from
+	// taking the one an unchanged image would have kept.
+	old := s.images
+	used := make([]bool, len(old))
+	s.images = make([]*screenImage, len(next))
+	for _, same := range []bool{true, false} {
+		for i, n := range next {
+			if s.images[i] != nil {
+				continue
+			}
+			for j, o := range old {
+				if !used[j] && o.picture == n.p && (!same || o.vis == n.vis) {
+					used[j], s.images[i] = true, o
+					break
+				}
+			}
 		}
+	}
+	for i, n := range next {
+		e := s.images[i]
 		if e == nil {
-			e = &screenImage{picture: p}
+			e = &screenImage{picture: n.p}
+			s.images[i] = e
 		}
-		e.vis, e.off = vis, vis.Min.Sub(box.Min)
-		s.images = append(s.images, e)
+		e.vis, e.off = n.vis, n.vis.Min.Sub(n.box.Min)
 	}
 	for i, o := range old {
 		if !used[i] {
@@ -178,18 +203,6 @@ func (s *cursedRenderer) layoutImages(imgs []Image, top int) (gone []*screenImag
 		}
 	}
 	return gone
-}
-
-// reuseImage returns an unused image of the last frame showing p, at the
-// cells vis if same is set, and marks it used.
-func (s *cursedRenderer) reuseImage(old []*screenImage, used []bool, p *picture, vis uv.Rectangle, same bool) *screenImage {
-	for i, o := range old {
-		if !used[i] && o.picture == p && (!same || o.vis == vis) {
-			used[i] = true
-			return o
-		}
-	}
-	return nil
 }
 
 // imageBounds returns the cells of the screen an image may cover: bounds,
