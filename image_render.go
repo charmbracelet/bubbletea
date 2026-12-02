@@ -9,6 +9,7 @@ import (
 	"image/color"
 	"image/draw"
 	"image/png"
+	"maps"
 	"math"
 	"reflect"
 	"slices"
@@ -61,6 +62,18 @@ type picture struct {
 	// the foreground of its placeholders.
 	id int
 	fg ansi.IndexedColor
+
+	// seqs are the Sixel and iTerm2 sequences of the images showing the
+	// picture, so images showing the same part over the same backgrounds
+	// share one.
+	seqs map[seqKey]string
+}
+
+// seqKey tells apart the Sixel and iTerm2 sequences of a picture: the pixels
+// they draw, box-relative, and the backgrounds they're blended into.
+type seqKey struct {
+	px image.Rectangle
+	bg string
 }
 
 // matches reports whether the picture can show im in a cols×rows box of
@@ -93,12 +106,9 @@ type screenImage struct {
 	// row, for half blocks, whose cells have the picture's colors.
 	under []color.Color
 
-	// For Sixel and iTerm2: seq draws the pixels seqVis (box-relative) over
-	// the backgrounds seqBg, and drawnAt are the cells the image was last
-	// drawn at, if drawn.
-	seq     string
-	seqVis  image.Rectangle
-	seqBg   string
+	// For Sixel and iTerm2: seq is the key of the sequence the image was last
+	// drawn with, and drawnAt are the cells it was drawn at, if drawn.
+	seq     seqKey
 	drawn   bool
 	drawnAt uv.Rectangle
 }
@@ -430,6 +440,18 @@ func (s *cursedRenderer) drawImagesOver(gone []*screenImage, prev map[int]uv.Lin
 			_, _ = s.scr.WriteString(ansi.SaveCursor + seq + ansi.RestoreCursor)
 		}
 	}
+
+	// Keep only the sequences images may be drawn with again.
+	keep := make(map[*picture]map[seqKey]bool)
+	for _, e := range s.images {
+		if keep[e.picture] == nil {
+			keep[e.picture] = make(map[seqKey]bool)
+		}
+		keep[e.picture][e.seq] = true
+	}
+	for p, keys := range keep {
+		maps.DeleteFunc(p.seqs, func(k seqKey, _ string) bool { return !keys[k] })
+	}
 }
 
 // imageRows returns a copy of the rows of the screen buffer under images
@@ -643,8 +665,10 @@ func (e *screenImage) overlaySeq(protocol ImageProtocol, vis uv.Rectangle, bg fu
 			}
 		}
 	}
-	if e.seq != "" && e.seqVis == px && e.seqBg == bgKey.String() {
-		return at, e.seq
+	key := seqKey{px: px, bg: bgKey.String()}
+	e.seq = key
+	if seq, ok := e.seqs[key]; ok {
+		return at, seq
 	}
 
 	part := image.NewNRGBA(image.Rect(0, 0, px.Dx(), px.Dy()))
@@ -662,12 +686,13 @@ func (e *screenImage) overlaySeq(protocol ImageProtocol, vis uv.Rectangle, bg fu
 		}
 	}
 	var buf bytes.Buffer
+	var seq string
 	if protocol == ImageProtocolSixel {
 		_ = new(sixel.Encoder).Encode(&buf, part)
-		e.seq = ansi.SixelGraphics(0, 1, 0, buf.Bytes())
+		seq = ansi.SixelGraphics(0, 1, 0, buf.Bytes())
 	} else {
 		_ = png.Encode(&buf, part)
-		e.seq = ansi.ITerm2(iterm2.File{
+		seq = ansi.ITerm2(iterm2.File{
 			Inline:            true,
 			Size:              int64(buf.Len()),
 			Width:             iterm2.Cells(cells.Dx()),
@@ -677,8 +702,11 @@ func (e *screenImage) overlaySeq(protocol ImageProtocol, vis uv.Rectangle, bg fu
 			Content:           []byte(base64.StdEncoding.EncodeToString(buf.Bytes())),
 		})
 	}
-	e.seqVis, e.seqBg = px, bgKey.String()
-	return at, e.seq
+	if e.seqs == nil {
+		e.seqs = make(map[seqKey]string)
+	}
+	e.seqs[key] = seq
+	return at, seq
 }
 
 // kittyWrap wraps a Kitty graphics sequence for tmux, if needed.
