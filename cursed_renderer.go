@@ -408,10 +408,6 @@ func (s *cursedRenderer) flushLocked(closing bool) (bool, error) {
 		s.cellbuf.Resize(frameArea.Dx(), frameArea.Dy())
 	}
 
-	// The rows of the last frame under images drawn over the text, to tell
-	// whether the text renderer writes over them.
-	prevImageRows := s.imageRows()
-
 	// Clear our screen buffer before copying the new frame into it to ensure
 	// we erase any old content.
 	s.cellbuf.Clear()
@@ -614,7 +610,7 @@ func (s *cursedRenderer) flushLocked(closing bool) (bool, error) {
 	// there they're drawn right after it.
 	imagesAfterSync := s.imgCaps.tmux && s.syncdUpdates
 	if !imagesAfterSync {
-		s.drawImagesOver(goneImages, prevImageRows, erased || shouldUpdateAltScreen)
+		s.drawImagesOver(goneImages, erased || shouldUpdateAltScreen)
 	}
 
 	if cur := view.Cursor; cur != nil {
@@ -642,7 +638,7 @@ func (s *cursedRenderer) flushLocked(closing bool) (bool, error) {
 	if imagesAfterSync {
 		n := s.buf.Len()
 		x, y := s.scr.Position()
-		s.drawImagesOver(goneImages, prevImageRows, erased || shouldUpdateAltScreen)
+		s.drawImagesOver(goneImages, erased || shouldUpdateAltScreen)
 		s.scr.MoveTo(x, y)
 		if err := s.scr.Flush(); err != nil {
 			return true, fmt.Errorf("bubbletea: error flushing screen writer: %w", err)

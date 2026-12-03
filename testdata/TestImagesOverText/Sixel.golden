@@ -7,12 +7,21 @@ unchanged:
 text changed right of the image:
 "\x1b[5CX"
 
-text changed left of the image:
-"\rXb\x1b[8m  \x1b[mefgx\x1b[6D\x1b[2X\n\x1b[2X\x1b[A\x1b7\x1bP0;1q<4×6 sixel>\x1b\\\x1b8"
+text changed on both sides of the image:
+"\rX\x1b[6Cx"
+
+background under the image changed:
+"\rXb\x1b[41;8m  \x1b[me\x1b[3D\x1b[41m\x1b[2X\x1b[m\n\x1b[2X\x1b[A\x1b7\x1bP0;1q<4×6 sixel>\x1b\\\x1b8"
+
+wide cell added:
+"\x1b[?7l\r\x1b[KXb\x1b[41;8m  \x1b[mefg世\x1b[?7h\x1b[10G\x1b[7D\x1b[41m\x1b[2X\x1b[m\n\x1b[2X\x1b[A\x1b7\x1bP0;1q<4×6 sixel>\x1b\\\x1b8"
+
+text changed below the image:
+"\n\n\x1b[5CX"
 
 move:
-"cd\x1b[8m  \x1b[m\r\nijkl\x1b[8m  \x1b[m\x1b[A\x1b[2D\x1b[2X\n\x1b[2X\x1b[A\x1b7\x1bP0;1q<4×6 sixel>\x1b\\\x1b8"
+"\x1b[?7l\r\x1b[2A\x1b[KXb\x1b[41mcd\x1b[49;8m  \x1b[mg世\x1b[?7h\x1b[10G\r\nijkl\x1b[8m  \x1b[m\x1b[A\x1b[2D\x1b[2X\n\x1b[2X\x1b[A\x1b7\x1bP0;1q<4×6 sixel>\x1b\\\x1b8"
 
 remove:
-"efg\n\x1b[3Dmno"
+"\x1b[?7l\r\x1b[KXb\x1b[41mcd\x1b[mefg世\x1b[?7h\x1b[10G\n\x1b[5Dmno"
 

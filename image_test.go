@@ -165,7 +165,7 @@ func TestImagesKitty(t *testing.T) {
 }
 
 // Sixel and iTerm2 images are drawn over the text, so they're drawn again
-// only when they move or the text under them changes.
+// only when they move or the text renderer writes over them.
 func TestImagesOverText(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
@@ -194,8 +194,23 @@ func TestImagesOverText(t *testing.T) {
 			mustNotContain(t, "text changed right of the image", s, tt.seq)
 
 			v.Content = "Xbcdefgx\nijklmnop\nqrstuvwx"
-			s = it.frame("text changed left of the image", v)
-			mustContain(t, "text changed left of the image", s, tt.seq)
+			s = it.frame("text changed on both sides of the image", v)
+			mustNotContain(t, "text changed on both sides of the image", s, tt.seq)
+
+			// The cells under the image keep the background of the text, so
+			// changing it writes them.
+			v.Content = "Xb\x1b[41mcd\x1b[mefgx\nijklmnop\nqrstuvwx"
+			s = it.frame("background under the image changed", v)
+			mustContain(t, "background under the image changed", s, tt.seq)
+
+			// A changed row holding a wide cell is written whole.
+			v.Content = "Xb\x1b[41mcd\x1b[mefg世\nijklmnop\nqrstuvwx"
+			s = it.frame("wide cell added", v)
+			mustContain(t, "wide cell added", s, tt.seq)
+
+			v.Content = "Xb\x1b[41mcd\x1b[mefg世\nijklmnop\nqrstuvwX"
+			s = it.frame("text changed below the image", v)
+			mustNotContain(t, "text changed below the image", s, tt.seq)
 
 			v.Images = []Image{{Image: pic, X: 4, Width: 2, Height: 2}}
 			s = it.frame("move", v)
