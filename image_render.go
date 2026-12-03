@@ -368,9 +368,9 @@ func (s *cursedRenderer) kittyDeletes(gone []*screenImage, switchScreen bool) st
 }
 
 // drawImagesOver draws the Sixel and iTerm2 images that aren't on screen yet,
-// moved, or had text written over them. prev are the rows of the last frame
-// under drawn images, and erased reports whether the screen was cleared.
-func (s *cursedRenderer) drawImagesOver(gone []*screenImage, prev map[int]uv.Line, erased bool) {
+// moved, or had text written over them. erased reports whether the screen was
+// cleared.
+func (s *cursedRenderer) drawImagesOver(gone []*screenImage, erased bool) {
 	if !s.imgCaps.overlay() {
 		return
 	}
@@ -392,7 +392,7 @@ func (s *cursedRenderer) drawImagesOver(gone []*screenImage, prev map[int]uv.Lin
 			e.drawn = false
 			continue
 		}
-		if erased || !e.drawn || e.drawnAt != e.vis || s.textChangedUnder(e.vis, prev) {
+		if erased || !e.drawn || e.drawnAt != e.vis || s.scr.Painted(e.vis) {
 			redraw[i] = true
 			dirty = append(dirty, e.vis)
 		}
@@ -449,27 +449,6 @@ func (s *cursedRenderer) drawImagesOver(gone []*screenImage, prev map[int]uv.Lin
 	}
 }
 
-// imageRows returns a copy of the rows of the screen buffer under images
-// drawn over the text. Call it before the next frame is drawn into the
-// buffer.
-func (s *cursedRenderer) imageRows() map[int]uv.Line {
-	if !s.imgCaps.overlay() {
-		return nil
-	}
-	rows := make(map[int]uv.Line)
-	for _, e := range s.images {
-		if !e.drawn {
-			continue
-		}
-		for y := e.drawnAt.Min.Y; y < e.drawnAt.Max.Y && y < len(s.cellbuf.Lines); y++ {
-			if _, ok := rows[y]; !ok {
-				rows[y] = append(uv.Line(nil), s.cellbuf.Lines[y]...)
-			}
-		}
-	}
-	return rows
-}
-
 // imageCellRows returns the rows the images of the last frame covered.
 func (s *cursedRenderer) imageCellRows() map[int]bool {
 	rows := make(map[int]bool)
@@ -479,45 +458,6 @@ func (s *cursedRenderer) imageCellRows() map[int]bool {
 		}
 	}
 	return rows
-}
-
-// textChangedUnder reports whether the text renderer may write into the
-// cells r on this frame. It writes the cells that changed on a row, may
-// shift the cells right of a change, and repaints whole rows holding cells
-// whose width terminals may disagree on.
-func (s *cursedRenderer) textChangedUnder(r uv.Rectangle, prev map[int]uv.Line) bool {
-	for y := r.Min.Y; y < r.Max.Y; y++ {
-		old, ok := prev[y]
-		if !ok || y >= len(s.cellbuf.Lines) {
-			return true
-		}
-		cur := s.cellbuf.Lines[y]
-		if len(old) != len(cur) || lineMayDrift(old) || lineMayDrift(cur) {
-			return true
-		}
-		for x := 0; x < r.Max.X && x < len(cur); x++ {
-			if !old[x].Equal(&cur[x]) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// lineMayDrift reports whether a line holds a wide cell, or one whose width
-// depends on how it's measured. The text renderer repaints such lines
-// whenever it draws them.
-func lineMayDrift(line uv.Line) bool {
-	for i := range line {
-		c := &line[i]
-		if c.Width > 1 {
-			return true
-		}
-		if len(c.Content) > 1 && ansi.WcWidth.StringWidth(c.Content) != ansi.GraphemeWidth.StringWidth(c.Content) {
-			return true
-		}
-	}
-	return false
 }
 
 // clearImages removes all images from the screen and forgets them. It's used
