@@ -874,13 +874,6 @@ func (s *cursedRenderer) insertAbove(str string) error {
 		}
 	}
 
-	// We need to scroll the screen up by the number of lines in the queue.
-	sb.WriteByte('\r')
-	down := h - y - 1
-	if down > 0 {
-		sb.WriteString(ansi.CursorDown(down))
-	}
-
 	lines := strings.Split(str, "\n")
 	offset := len(lines)
 	for _, line := range lines {
@@ -895,16 +888,41 @@ func (s *cursedRenderer) insertAbove(str string) error {
 		}
 	}
 
-	// Scroll the screen up by the offset to make room for the new lines.
-	sb.WriteString(strings.Repeat("\n", offset))
+	// Making room for the lines scrolls the screen, which pushes the top of
+	// an inline frame into the scrollback when the lines don't fit on the
+	// screen with it. Then the frame is erased instead, the lines are written
+	// where it was, and it's drawn again below them, so the lines that don't
+	// fit above it go into the scrollback.
+	redraw := offset+h > s.height && (s.lastView == nil || !s.lastView.AltScreen)
 
-	// XXX: Now go to the top of the screen, insert new lines, and write
-	// the queued strings. It is important to use [Screen.moveCursor]
-	// instead of [Screen.move] because we don't want to perform any checks
-	// on the cursor position.
-	up := offset + h - 1
-	sb.WriteString(ansi.CursorUp(up))
-	sb.WriteString(ansi.InsertLine(offset))
+	sb.WriteByte('\r')
+	if redraw {
+		if y > 0 {
+			sb.WriteString(ansi.CursorUp(y))
+		}
+		// Erase the frame without starting in its top left cell. When the
+		// frame fills the screen, that's the screen's corner, and tmux takes
+		// an erase from there for a clear and first copies the screen into
+		// its scrollback.
+		sb.WriteString(ansi.EraseLineRight + ansi.CursorForward(1) + ansi.EraseScreenBelow + "\r")
+	} else {
+		// We need to scroll the screen up by the number of lines in the queue.
+		down := h - y - 1
+		if down > 0 {
+			sb.WriteString(ansi.CursorDown(down))
+		}
+
+		// Scroll the screen up by the offset to make room for the new lines.
+		sb.WriteString(strings.Repeat("\n", offset))
+
+		// XXX: Now go to the top of the screen, insert new lines, and write
+		// the queued strings. It is important to use [Screen.moveCursor]
+		// instead of [Screen.move] because we don't want to perform any checks
+		// on the cursor position.
+		up := offset + h - 1
+		sb.WriteString(ansi.CursorUp(up))
+		sb.WriteString(ansi.InsertLine(offset))
+	}
 	for _, line := range lines {
 		sb.WriteString(ansi.EraseLineRight)
 		sb.WriteString(line)
@@ -912,9 +930,24 @@ func (s *cursedRenderer) insertAbove(str string) error {
 	}
 
 	s.scr.SetPosition(0, 0)
+	if redraw {
+		s.scr.Erase()
+		s.pendingErase = true
+	}
 
 	if s.logger != nil {
 		s.logger.Printf("insert above: %q", sb.String())
+	}
+
+	// A view that enters the alt screen is drawn there by the next flush,
+	// which must not take the lines with it.
+	if redraw && !s.view.AltScreen {
+		// The lines go out in the same update as the frame drawn below them.
+		_, _ = s.scr.WriteString(sb.String())
+		if _, err := s.flushLocked(false); err != nil {
+			return fmt.Errorf("bubbletea: error flushing after insert above: %w", err)
+		}
+		return nil
 	}
 
 	_, err := io.WriteString(s.w, sb.String())
