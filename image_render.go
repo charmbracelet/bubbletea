@@ -253,17 +253,12 @@ func (s *cursedRenderer) sixelSpareRow(imgs []Image, height int) bool {
 }
 
 // drawImageCells writes the cells covered by images into the screen buffer,
-// uploading Kitty images first. Before a switch between the main and alt
-// screens, it returns the sequence deleting the Kitty images of the screen
-// being left, to be written before the switch.
-func (s *cursedRenderer) drawImageCells(gone []*screenImage, switchScreen bool) (beforeSwitch string) {
+// uploading Kitty images first. It returns the sequence deleting the Kitty
+// images that are gone, to be written once the frame no longer shows them,
+// or before a switch between the main and alt screens.
+func (s *cursedRenderer) drawImageCells(gone []*screenImage, switchScreen bool) (deletes string) {
 	if s.imgCaps.protocol == ImageProtocolKitty {
-		dels := s.kittyDeletes(gone, switchScreen)
-		if switchScreen {
-			beforeSwitch = dels
-		} else {
-			_, _ = s.scr.WriteString(dels)
-		}
+		deletes = s.kittyDeletes(gone, switchScreen)
 	}
 
 	for _, e := range s.images {
@@ -302,7 +297,7 @@ func (s *cursedRenderer) drawImageCells(gone []*screenImage, switchScreen bool) 
 			}
 		}
 	}
-	return beforeSwitch
+	return deletes
 }
 
 // bgAt returns the background of the text under the cell x, y of the image.

@@ -5,5 +5,5 @@ one piece:
 "\r\x1b[2Aabcd\r\nijkl\r\nqrst"
 
 none:
-"\x1b_Gq=2,i=16777217,d=I,a=d\x1b\\\x1b[2Aefg\n\x1b[2Dno\n\x1b[2Dvw"
+"\x1b[2Aefg\n\x1b[2Dno\n\x1b[2Dvw\x1b_Gq=2,i=16777217,d=I,a=d\x1b\\"
 
