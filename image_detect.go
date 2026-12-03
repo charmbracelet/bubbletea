@@ -42,6 +42,13 @@ type imageQuery struct {
 	da1     int    // the primary device attributes answers so far
 	da1Want int    // the primary device attributes answers expected
 
+	// answered is set once the terminal answered one of the check's queries
+	// that it answers before the DA1 request: the Kitty query, the cell size,
+	// or the window size. da1Ahead counts the DA1 requests sent before the
+	// check that weren't answered yet. See [Program.imageReply].
+	answered bool
+	da1Ahead int64
+
 	sent ImageSupportMsg // the last result sent to the model
 
 	cellW, cellH int // the cell size in pixels, from CSI 16 t
@@ -98,6 +105,7 @@ func (p *Program) startImageQuery(answer bool) {
 	seq.WriteString(ansi.WindowOp(16)) // cell size
 	seq.WriteString(ansi.WindowOp(14)) // window size in pixels
 	seq.WriteString(ansi.RequestPrimaryDeviceAttributes)
+	q.da1Ahead = max(p.da1Pending.Load(), 0)
 	p.executeQuery(seq.String())
 	q.timer = time.AfterFunc(imageQueryTimeout, func() {
 		p.Send(imageQueryTimeoutMsg{})
@@ -105,19 +113,36 @@ func (p *Program) startImageQuery(answer bool) {
 }
 
 // imageReply takes in a terminal answer to the image support queries.
+//
+// Terminals answer in order, so the answers to DA1 requests sent before the
+// check, by the program or [Program.drainQueryReplies], come before the
+// check's own and don't end it. Once the terminal answered one of the
+// check's other queries, the next DA1 answer is the check's. A terminal that
+// answers none of them, such as one that doesn't report its cell size, ends
+// the check with its first DA1 answer once those sent before the check were
+// answered.
 func (p *Program) imageReply(msg Msg) {
 	q := &p.imgQuery
+	running := q.state == imageQueryRunning
 	switch msg := msg.(type) {
 	case uv.KittyGraphicsEvent:
-		if msg.Options.ID == kittyQueryID && string(msg.Payload) == "OK" {
-			q.kitty = true
+		if msg.Options.ID == kittyQueryID {
+			q.answered = q.answered || running
+			q.kitty = q.kitty || string(msg.Payload) == "OK"
 		}
 	case TerminalVersionMsg:
 		if !strings.HasPrefix(strings.ToLower(msg.Name), "tmux") {
 			q.name = msg.Name
 		}
 	case uv.PrimaryDeviceAttributesEvent:
-		if q.state != imageQueryRunning {
+		switch {
+		case !running:
+			p.da1Answered()
+			return
+		case !q.answered && q.da1Ahead > 0:
+			// The answer to a request sent before the check.
+			q.da1Ahead--
+			p.da1Answered()
 			return
 		}
 		q.da1++
@@ -129,11 +154,31 @@ func (p *Program) imageReply(msg Msg) {
 			p.finishImageQuery()
 		}
 	case uv.CellSizeEvent:
+		q.answered = q.answered || running
 		q.cellW, q.cellH = msg.Width, msg.Height
 		p.updateImageCaps()
 	case uv.PixelSizeEvent:
+		q.answered = q.answered || running
 		q.pxW, q.pxH = msg.Width, msg.Height
 		p.updateImageCaps()
+	}
+}
+
+// noteDA1Requests counts the DA1 requests the program writes with [Raw], so
+// the image check can tell their answers from its own.
+func (p *Program) noteDA1Requests(raw string) {
+	n := strings.Count(raw, ansi.RequestPrimaryDeviceAttributes) + strings.Count(raw, "\x1b[0c")
+	p.da1Pending.Add(int64(n))
+}
+
+// da1Answered records that a DA1 request counted in [Program.da1Pending] was
+// answered.
+func (p *Program) da1Answered() {
+	for {
+		n := p.da1Pending.Load()
+		if n <= 0 || p.da1Pending.CompareAndSwap(n, n-1) {
+			return
+		}
 	}
 }
 

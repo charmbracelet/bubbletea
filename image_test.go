@@ -14,6 +14,7 @@ import (
 
 	"github.com/charmbracelet/colorprofile"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/exp/golden"
 )
 
@@ -478,6 +479,7 @@ type imageTerminal struct {
 	replies string
 	sent    bool
 	later   []string // answers to the cell size queries after the first
+	da1     string   // the answer to a DA1 request sent before the check
 }
 
 func (f *imageTerminal) Write(b []byte) (int, error) {
@@ -493,6 +495,8 @@ func (f *imageTerminal) Write(b []byte) (int, error) {
 			_, _ = io.WriteString(f.input, f.later[0])
 			f.later = f.later[1:]
 		}
+	} else if f.da1 != "" && bytes.Contains(b, []byte(ansi.RequestPrimaryDeviceAttributes)) {
+		_, _ = io.WriteString(f.input, f.da1)
 	}
 	return len(b), nil
 }
@@ -587,6 +591,123 @@ func TestImageSupportQuery(t *testing.T) {
 			}
 			if inTmux := strings.Contains(strings.Join(tt.env, " "), "TMUX="); caps.tmux != inTmux {
 				t.Errorf("renderer caps tmux = %v, want %v", caps.tmux, inTmux)
+			}
+		})
+	}
+}
+
+// armImageMsg makes [rawDA1Model] show an image.
+type armImageMsg struct{}
+
+// rawDA1Model can ask the terminal for its primary device attributes itself,
+// as [Raw]'s docs show, before its view first shows an image. With wait, it
+// shows the image once the answer came.
+type rawDA1Model struct {
+	ask, wait bool
+	armed     bool
+	support   chan ImageSupportMsg
+}
+
+func (m rawDA1Model) Init() Cmd {
+	arm := func() Msg { return armImageMsg{} }
+	switch {
+	case !m.ask:
+		return arm
+	case m.wait:
+		return Raw(ansi.RequestPrimaryDeviceAttributes)
+	default:
+		return Sequence(Raw(ansi.RequestPrimaryDeviceAttributes), arm)
+	}
+}
+
+func (m rawDA1Model) Update(msg Msg) (Model, Cmd) {
+	switch msg := msg.(type) {
+	case armImageMsg:
+		m.armed = true
+	case uv.PrimaryDeviceAttributesEvent:
+		m.armed = m.armed || m.wait
+	case ImageSupportMsg:
+		m.support <- msg
+		return m, Quit
+	}
+	return m, nil
+}
+
+func (m rawDA1Model) View() View {
+	if !m.armed {
+		return NewView("")
+	}
+	return imageSupportModel{}.View()
+}
+
+// The check ends with the answer to its own DA1 request, not one the program
+// sent before it, and right away when the terminal doesn't report its cell
+// size.
+func TestImageSupportOtherDA1(t *testing.T) {
+	t.Parallel()
+	const (
+		kittyOK  = "\x1b_Gi=7577;OK\x1b\\"
+		kittyVer = "\x1bP>|kitty(0.40.0)\x1b\\"
+		kittyDA1 = "\x1b[?62;52c"
+		cellSize = "\x1b[6;22;11t"
+		sixelDA1 = "\x1b[?62;4;22c"
+		tmuxDA1  = "\x1b[?1;2;4c"
+	)
+	for _, tt := range []struct {
+		name         string
+		env          []string
+		ask          bool   // the program sends its own DA1 request first
+		answer       string // the terminal answers it right away, and the program waits for it
+		replies      string
+		want         ImageProtocol
+		cellW, cellH int
+	}{
+		// The program's request is answered first, as over a slow link,
+		// where its answer is still on the way when the check starts.
+		{"program DA1", []string{"TERM=xterm-kitty"}, true, "", kittyDA1 + kittyOK + kittyVer + cellSize + kittyDA1, ImageProtocolKitty, 11, 22},
+		// tmux answers the program, then itself, then the terminal it runs
+		// in answers through passthrough.
+		{"tmux, program DA1", []string{"TERM=tmux-256color", "TMUX=/tmp/tmux"}, true, "",
+			tmuxDA1 + "\x1bP>|tmux 3.5\x1b\\" + cellSize + tmuxDA1 + kittyOK + kittyVer + kittyDA1, ImageProtocolKitty, 11, 22},
+		{"no cell size", []string{"TERM=foot"}, false, "", sixelDA1, ImageProtocolSixel, defaultCellWidth, defaultCellHeight},
+		{"no cell size, program DA1", []string{"TERM=foot"}, true, "", sixelDA1 + sixelDA1, ImageProtocolSixel, defaultCellWidth, defaultCellHeight},
+		{"no cell size, program DA1 answered", []string{"TERM=foot"}, true, sixelDA1, sixelDA1, ImageProtocolSixel, defaultCellWidth, defaultCellHeight},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			pr, pw := io.Pipe()
+			defer func() { _ = pw.Close() }()
+			term := &imageTerminal{input: pw, replies: tt.replies, da1: tt.answer}
+			m := rawDA1Model{ask: tt.ask, wait: tt.answer != "", support: make(chan ImageSupportMsg, 1)}
+			p := NewProgram(m,
+				WithContext(t.Context()),
+				WithInput(pr),
+				WithOutput(term),
+				WithEnvironment(tt.env),
+				WithColorProfile(colorprofile.TrueColor),
+				WithWindowSize(10, 3),
+				WithoutSignals(),
+			)
+			done := make(chan error, 1)
+			start := time.Now()
+			go func() {
+				_, err := p.Run()
+				done <- err
+			}()
+
+			select {
+			case msg := <-m.support:
+				if elapsed := time.Since(start); elapsed >= imageQueryTimeout {
+					t.Errorf("the check waited %v, for its timeout", elapsed)
+				}
+				if msg.Protocol != tt.want || msg.CellWidth != tt.cellW || msg.CellHeight != tt.cellH {
+					t.Errorf("support = %+v, want %s with %d×%d cells", msg, tt.want, tt.cellW, tt.cellH)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("no ImageSupportMsg; output %q", term.String())
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
