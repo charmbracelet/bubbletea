@@ -687,14 +687,14 @@ func kittyDelete(id int) string {
 	return ansi.KittyGraphics(nil, o.Options()...)
 }
 
-// sameImage reports whether a and b are the same picture. Pictures of
-// uncomparable types are never the same.
+// sameImage reports whether a and b are the same picture. Pictures that can't
+// be compared are never the same, including those of a type that can be but
+// holds a value that can't, such as a struct holding an [image.Image].
 func sameImage(a, b image.Image) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	t := reflect.TypeOf(a)
-	return t == reflect.TypeOf(b) && t.Comparable() && a == b
+	return reflect.ValueOf(a).Comparable() && a == b
 }
 
 // imagesEqual reports whether two views have the same images.

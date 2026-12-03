@@ -897,6 +897,48 @@ func TestImagesSharedPicture(t *testing.T) {
 	}
 }
 
+// valueImage is a picture used by value whose type can't be compared.
+type valueImage struct{ pix []uint8 }
+
+func (valueImage) ColorModel() color.Model { return color.NRGBAModel }
+func (valueImage) Bounds() image.Rectangle { return image.Rect(0, 0, 4, 8) }
+func (valueImage) At(int, int) color.Color { return color.NRGBA{A: 0xff} }
+
+// wrappedImage is a picture of a type that can be compared, as long as the
+// picture it holds can be too.
+type wrappedImage struct{ image.Image }
+
+// Pictures that can't be compared are never the same, even inside a type
+// that can be, and comparing them doesn't panic.
+func TestSameImage(t *testing.T) {
+	t.Parallel()
+	pic := testPicture(2, 2)
+	for _, tt := range []struct {
+		name string
+		a, b image.Image
+		want bool
+	}{
+		{"same picture", pic, pic, true},
+		{"same pixels", pic, testPicture(2, 2), false},
+		{"no pictures", nil, nil, true},
+		{"one picture", pic, nil, false},
+		{"uncomparable", valueImage{}, valueImage{}, false},
+		{"wrapped picture", wrappedImage{pic}, wrappedImage{pic}, true},
+		{"wrapped uncomparable", wrappedImage{valueImage{}}, wrappedImage{valueImage{}}, false},
+	} {
+		if got := sameImage(tt.a, tt.b); got != tt.want {
+			t.Errorf("%s: sameImage = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+
+	// The renderer compares each frame's pictures with the last frame's.
+	it := newImageTest(t, ImageProtocolSixel, 10, 3)
+	for range 2 {
+		s := it.frame("wrapped uncomparable", imageView(Image{Image: wrappedImage{valueImage{}}, Width: 2, Height: 2}))
+		mustContain(t, "wrapped uncomparable", s, sixelSeq)
+	}
+}
+
 // The background of the text under an image shows through its transparent
 // parts, and is what's left when the image goes away.
 func TestImagesKeepBackground(t *testing.T) {
