@@ -153,6 +153,14 @@ func TestImagesKitty(t *testing.T) {
 
 	s = it.frame("resize", imageView(Image{Image: pic, X: 2, Width: 3, Height: 2}))
 	mustContain(t, "resize", s, kittyUploadSeq, "c=3,r=2")
+
+	// The picture it replaces is deleted once the frame no longer shows it,
+	// so a frame shown before it's done doesn't leave a hole.
+	s = it.frame("grow", imageView(Image{Image: pic, X: 2, Width: 4, Height: 2}))
+	up, del, cell := strings.Index(s, kittyUploadSeq), strings.Index(s, kittyDeleteSeq), strings.LastIndex(s, "\U0010EEEE")
+	if up < 0 || cell < 0 || del < cell {
+		t.Errorf("grow: the old picture isn't deleted after the new one is shown: %q", s)
+	}
 	it.golden()
 }
 

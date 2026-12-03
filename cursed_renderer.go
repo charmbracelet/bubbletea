@@ -496,7 +496,7 @@ func (s *cursedRenderer) flushLocked(closing bool) (bool, error) {
 
 	// Alt screen mode.
 	shouldUpdateAltScreen := (s.lastView == nil && view.AltScreen) || (s.lastView != nil && s.lastView.AltScreen != view.AltScreen)
-	beforeSwitch := s.drawImageCells(goneImages, shouldUpdateAltScreen)
+	deletes := s.drawImageCells(goneImages, shouldUpdateAltScreen)
 	if shouldUpdateAltScreen {
 		// We want to enter/exit altscreen mode but defer writing the actual
 		// sequences until we flush the rest of the updates. This is because we
@@ -671,6 +671,13 @@ func (s *cursedRenderer) flushLocked(closing bool) (bool, error) {
 
 	// Render and queue changes to the screen buffer.
 	s.scr.Render(s.cellbuf.RenderBuffer)
+	if !shouldUpdateAltScreen {
+		// Kitty images that are gone are deleted once nothing on screen shows
+		// them. A terminal may show a frame before it's done, as some do when
+		// resized during a synchronized update, and deleting them first would
+		// leave holes until the rest of the frame arrives.
+		_, _ = s.scr.WriteString(deletes)
+	}
 	// tmux loses Sixel images that arrive during a synchronized update, so
 	// there they're drawn right after it.
 	imagesAfterSync := s.imgCaps.tmux && s.syncdUpdates
@@ -743,7 +750,7 @@ func (s *cursedRenderer) flushLocked(closing bool) (bool, error) {
 	var buf bytes.Buffer
 	if shouldUpdateAltScreen {
 		// Images of the screen we're leaving are deleted while it's active.
-		buf.WriteString(beforeSwitch)
+		buf.WriteString(deletes)
 		// We always reset keyboard enhancements when switching screens
 		// because the terminal is expected to have two different keyboard
 		// registries for main and alt screens.
