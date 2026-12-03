@@ -727,7 +727,11 @@ func TestCursedRenderer_insertAboveNoRoom(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := out.String()
-			erase := "\r" + ansi.CursorUp(y) + ansi.EraseScreenBelow
+			// The erase doesn't start in the frame's top left cell. When the
+			// frame fills the screen, that's the screen's corner, and tmux
+			// takes an erase from there for a clear and first copies the
+			// screen into its scrollback.
+			erase := "\r" + ansi.CursorUp(y) + ansi.EraseLineRight + ansi.CursorForward(1) + ansi.EraseScreenBelow + "\r"
 			if !strings.HasPrefix(got, erase) {
 				t.Fatalf("expected the frame to be erased from its top with %q, got %q", erase, got)
 			}

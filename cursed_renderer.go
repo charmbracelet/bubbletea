@@ -900,7 +900,11 @@ func (s *cursedRenderer) insertAbove(str string) error {
 		if y > 0 {
 			sb.WriteString(ansi.CursorUp(y))
 		}
-		sb.WriteString(ansi.EraseScreenBelow)
+		// Erase the frame without starting in its top left cell. When the
+		// frame fills the screen, that's the screen's corner, and tmux takes
+		// an erase from there for a clear and first copies the screen into
+		// its scrollback.
+		sb.WriteString(ansi.EraseLineRight + ansi.CursorForward(1) + ansi.EraseScreenBelow + "\r")
 	} else {
 		// We need to scroll the screen up by the number of lines in the queue.
 		down := h - y - 1
