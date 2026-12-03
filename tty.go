@@ -191,6 +191,9 @@ func (p *Program) drainQueryReplies(ctx context.Context) []Msg {
 		p.keepWriteErr(err)
 		return nil
 	}
+	// The image check tells its answer from its own, which matters when the
+	// answer only comes after the drain gave up.
+	p.da1Pending.Add(1)
 
 	cr, err := uv.NewCancelReader(p.input)
 	if err != nil {
@@ -220,6 +223,7 @@ func (p *Program) drainQueryReplies(ctx context.Context) []Msg {
 		case ev := <-eventc:
 			if _, ok := ev.(uv.PrimaryDeviceAttributesEvent); ok {
 				// Every earlier reply has been read.
+				p.da1Answered()
 				cancel()
 				continue
 			}

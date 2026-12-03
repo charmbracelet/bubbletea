@@ -605,6 +605,12 @@ type Program struct {
 	// [Program.drainQueryReplies].
 	lastQuery atomic.Int64
 
+	// da1Pending counts the primary device attributes (DA1) requests written
+	// for anyone but the image check that haven't been answered: the
+	// program's own, sent with [Raw], and the one [Program.drainQueryReplies]
+	// sends. See [Program.imageReply].
+	da1Pending atomic.Int64
+
 	// modes keeps track of terminal modes that have been enabled or disabled.
 	ignoreSignals uint32
 
@@ -971,7 +977,9 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 				p.executeQuery(ansi.RequestCursorPositionReport)
 
 			case RawMsg:
-				p.execute(fmt.Sprint(msg.Msg))
+				raw := fmt.Sprint(msg.Msg)
+				p.noteDA1Requests(raw)
+				p.execute(raw)
 
 			case printLineMessage:
 				p.keepWriteErr(p.renderer.insertAbove(msg.messageBody))
