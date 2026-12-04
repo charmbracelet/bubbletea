@@ -11,12 +11,10 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/charmbracelet/colorprofile"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/charmbracelet/x/ansi/parser"
 	"github.com/lucasb-eyer/go-colorful"
 )
 
@@ -45,9 +43,9 @@ type cursedRenderer struct {
 	onQuery       func() // called when a terminal query is written, see [Program.noteQuery]
 
 	// rows are the last alt screen frame's lines, and checked reports that
-	// each one is independent (independentRow): drawn on its own then, a row
-	// comes out as it does in the whole frame, so only the rows that changed
-	// are drawn again.
+	// each one is independent ([uv.IndependentLine]): drawn on its own then,
+	// a row comes out as it does in the whole frame, so only the rows that
+	// changed are drawn again.
 	rows    []string
 	checked bool
 	failed  int // the row that failed the check, -1 for none
@@ -418,7 +416,7 @@ func (s *cursedRenderer) flushLocked(closing bool) (bool, error) {
 		default:
 			checked = true
 			for y, row := range rows {
-				if (!s.checked || row != s.rows[y]) && !independentRow(row, s.cellbuf.Method, y == len(rows)-1) {
+				if (!s.checked || row != s.rows[y]) && !uv.IndependentLine(s.cellbuf.Method, row, y == len(rows)-1) {
 					checked, failed = false, y
 					break
 				}
@@ -1149,119 +1147,6 @@ func keyboardEnhancementsFlags(ke KeyboardEnhancements) int {
 		flags |= ansi.KittyReportAssociatedKeys
 	}
 	return flags
-}
-
-// independentRow reports whether row, drawn on its own, comes out as it
-// does after the rows above it: read as the screen buffer reads it, with
-// width method m, it is valid UTF-8, carries no sequence that waits for a
-// cell, has no zero-width mark before its first character, which would join
-// the last cell drawn on the row above, and, unless it is the last row,
-// leaves no style, hyperlink or sequence open for the next one.
-func independentRow(row string, m ansi.Method, last bool) bool {
-	if !utf8.ValidString(row) {
-		return false // a cut-off rune groups with what follows it: the row's end, or the newline before the next row
-	}
-
-	decode := ansi.DecodeSequenceWc[string]
-	if m == ansi.GraphemeWidth {
-		decode = ansi.DecodeSequence[string]
-	}
-	if plainRow(row, decode, last) {
-		return true
-	}
-
-	p := ansi.GetParser()
-	defer ansi.PutParser(p)
-
-	var style uv.Style
-	var link uv.Link
-	var state byte
-	var printed bool
-	for len(row) > 0 {
-		// Printable ASCII opens nothing: it is skipped a run at a time.
-		if state == parser.GroundState && row[0] >= 0x20 && row[0] < 0x7f {
-			n := 1
-			for n < len(row) && row[n] >= 0x20 && row[n] < 0x7f {
-				n++
-			}
-			row, printed = row[n:], true
-			continue
-		}
-		seq, width, n, newState := decode(row, state, p)
-		switch {
-		case width > 0:
-			printed = true
-		case ansi.HasCsiPrefix(seq) && p.Command() == 'm':
-			uv.ReadStyle(p.Params(), &style)
-		case ansi.HasOscPrefix(seq) && p.Command() == 8:
-			uv.ReadLink(p.Data(), &link)
-		case ansi.HasApcPrefix(seq) || ansi.HasDcsPrefix(seq) || ansi.HasSosPrefix(seq) || ansi.HasPmPrefix(seq):
-			return false // it rides on the next cell, or with none after it the last one drawn: either may be another row's
-		case !printed && len(seq) > 0 && seq[0] >= 0xc0:
-			return false // a mark the last cell drawn takes, on the row above
-		}
-		state, row = newState, row[n:]
-	}
-	return last || state == parser.GroundState && style.IsZero() && link.IsZero()
-}
-
-// plainRow is a quick independentRow for the common row: one whose only
-// sequences are CSI sequences and hyperlinks, whose last style sequence is
-// a reset, whose last hyperlink, if any, closes one without params, and
-// whose first character is printed rather than a mark. It reports false for
-// any other row, which is then read in full.
-func plainRow(row string, decode func(string, byte, *ansi.Parser) (string, int, int, byte), last bool) bool {
-	first, reset, link := true, true, false
-	for len(row) > 0 {
-		i := strings.IndexByte(row, ansi.ESC)
-		if i != 0 && first {
-			first = false
-			if c := row[0]; c < 0x20 || c == ansi.DEL {
-				return false // a mark after a control still joins the row above
-			} else if _, width, _, _ := decode(row, parser.GroundState, nil); width == 0 {
-				return false
-			}
-		}
-		if i < 0 {
-			break
-		}
-
-		row = row[i+1:]
-		if strings.HasPrefix(row, "]8;") {
-			// A hyperlink, up to a BEL or an ST.
-			n := 1
-			for n < len(row) && row[n] >= 0x20 {
-				n++
-			}
-			link = row[:n] != "]8;;"
-			switch {
-			case n < len(row) && row[n] == ansi.BEL:
-				row = row[n+1:]
-			case strings.HasPrefix(row[n:], "\x1b\\"):
-				row = row[n+2:]
-			default:
-				return false
-			}
-			continue
-		}
-
-		// Parameter and intermediate bytes, then a final byte.
-		if len(row) == 0 || row[0] != '[' {
-			return false
-		}
-		n := 1
-		for n < len(row) && row[n] >= 0x20 && row[n] < 0x40 {
-			n++
-		}
-		if n == len(row) || row[n] < 0x40 || row[n] > 0x7e {
-			return false
-		}
-		if row[n] == 'm' {
-			reset = n == 1 || row[1:n] == "0"
-		}
-		row = row[n+1:]
-	}
-	return last || reset && !link
 }
 
 // changedRows is how many of rows differ from was, row for row: all of them
