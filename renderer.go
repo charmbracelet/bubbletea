@@ -30,6 +30,9 @@ type renderer interface {
 	// an active one.
 	flush(closing bool) (bool, error)
 
+	// changed reports whether there is a view to draw that isn't drawn yet.
+	changed() bool
+
 	// reset resets the renderer's state to its initial state.
 	reset()
 

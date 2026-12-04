@@ -1647,9 +1647,10 @@ func (p *Program) startRenderer() {
 		var (
 			idle   int  // consecutive frames with nothing to draw
 			parked bool // whether the ticker is stopped
-			// When the last frame was drawn. The renderer starts as if it
-			// had just drawn one, so the first frame waits a tick for the
-			// program's first messages, such as its window size.
+			// When the last frame was drawn, or a wake last flushed. The
+			// renderer starts as if it had just drawn one, so the first
+			// frame waits a tick for the program's first messages, such as
+			// its window size.
 			drawn = time.Now()
 		)
 		for {
@@ -1660,9 +1661,12 @@ func (p *Program) startRenderer() {
 
 			case <-p.rendererWake:
 				now = time.Now()
-				if now.Sub(drawn) < framerate {
-					// The last frame is too recent to draw another one, so
-					// the next tick draws this one.
+				if now.Sub(drawn) < framerate || !p.renderer.changed() {
+					// The last frame is too recent to draw another one, or
+					// the view is as drawn: the next tick flushes whatever
+					// there is, as it would without the wake. A tick with
+					// nothing to draw doesn't count as a frame, or a change
+					// would always wait for the next tick.
 					if parked {
 						parked = false
 						ticker.Reset(framerate)
@@ -1671,7 +1675,7 @@ func (p *Program) startRenderer() {
 				}
 				// Draw right away rather than on the next tick, and tick on
 				// from now.
-				parked = false
+				drawn, parked = now, false
 				ticker.Reset(framerate)
 
 			case now = <-ticker.C:

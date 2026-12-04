@@ -32,6 +32,9 @@ func (n nilRenderer) setColorProfile(colorprofile.Profile) {}
 // flush implements the Renderer interface.
 func (nilRenderer) flush(bool) (bool, error) { return false, nil }
 
+// changed implements the Renderer interface.
+func (nilRenderer) changed() bool { return false }
+
 // close implements the Renderer interface.
 func (nilRenderer) close() error { return nil }
 

@@ -364,3 +364,26 @@ func TestRendererCapsFrameRate(t *testing.T) {
 		t.Errorf("drew %d frames in %v at %d FPS, want at least %d", frames, took, fps, least)
 	}
 }
+
+// Messages that leave the view as it was flush no more often than the frame
+// rate: only a change is drawn right away.
+func TestRendererCapsFlushesOfUnchangedViews(t *testing.T) {
+	t.Parallel()
+
+	const fps = 20
+	h := newParkHarness(t, fps)
+	h.waitOutput(0, 5*time.Second, "first")
+
+	before := h.r.count()
+	start := time.Now()
+	for time.Since(start) < time.Second {
+		h.setView(func(*View) {})
+		time.Sleep(time.Millisecond)
+	}
+	took := time.Since(start)
+	flushes := h.r.count() - before
+
+	if most := int(took/h.frame) + 2; flushes > most {
+		t.Errorf("flushed %d times in %v at %d FPS for messages that changed nothing, want at most %d", flushes, took, fps, most)
+	}
+}
