@@ -603,8 +603,8 @@ type Program struct {
 	// rendererDone is used to stop the renderer.
 	rendererDone chan struct{}
 
-	// rendererWake wakes the renderer when it has stopped its ticker because
-	// nothing was changing. See [Program.startRenderer].
+	// rendererWake tells the renderer there is something to draw. See
+	// [Program.startRenderer].
 	rendererWake chan struct{}
 
 	// Initial window size. Mainly used for testing.
@@ -977,8 +977,10 @@ func (p *Program) render(model Model) {
 	}
 }
 
-// wakeRenderer restarts the renderer's ticker if it was stopped because
-// nothing was changing. It never blocks.
+// wakeRenderer tells the renderer there is something to draw. It draws right
+// away if the last frame is at least a frame old, and otherwise on the next
+// tick, restarting its ticker if it was stopped because nothing was changing.
+// It never blocks.
 func (p *Program) wakeRenderer() {
 	select {
 	case p.rendererWake <- struct{}{}:
@@ -1643,46 +1645,52 @@ func (p *Program) startRenderer() {
 		defer ticker.Stop()
 
 		var (
-			idle    int       // consecutive frames with nothing to draw
-			parked  bool      // whether the ticker is stopped
-			realign bool      // whether the ticker runs a shortened interval
-			last    time.Time // when the ticker last fired
+			idle   int  // consecutive frames with nothing to draw
+			parked bool // whether the ticker is stopped
+			// When the last frame was drawn. The renderer starts as if it
+			// had just drawn one, so the first frame waits a tick for the
+			// program's first messages, such as its window size.
+			drawn = time.Now()
 		)
 		for {
+			var now time.Time
 			select {
 			case <-p.rendererDone:
 				return
 
 			case <-p.rendererWake:
-				if !parked {
+				now = time.Now()
+				if now.Sub(drawn) < framerate {
+					// The last frame is too recent to draw another one, so
+					// the next tick draws this one.
+					if parked {
+						parked = false
+						ticker.Reset(framerate)
+					}
 					continue
 				}
-				// Resume on the same frame boundaries as if the ticker had
-				// never stopped, so frames are drawn exactly when they
-				// would have been.
-				parked, realign = false, true
-				ticker.Reset(framerate - time.Since(last)%framerate)
+				// Draw right away rather than on the next tick, and tick on
+				// from now.
+				parked = false
+				ticker.Reset(framerate)
 
-			case last = <-ticker.C:
-				if realign {
-					realign = false
-					ticker.Reset(framerate)
-				}
-				drew, ok := p.flushFrame()
-				if !ok {
-					// The renderer panicked and the program is shutting
-					// down. Stop drawing and wait for stopRenderer.
-					<-p.rendererDone
-					return
-				}
-				if drew {
-					idle = 0
-				} else if idle++; idle >= idleFrames {
-					// Nothing is changing. Stop waking up every frame until
-					// there is something to draw, see [Program.wakeRenderer].
-					ticker.Stop()
-					parked = true
-				}
+			case now = <-ticker.C:
+			}
+
+			drew, ok := p.flushFrame()
+			if !ok {
+				// The renderer panicked and the program is shutting down.
+				// Stop drawing and wait for stopRenderer.
+				<-p.rendererDone
+				return
+			}
+			if drew {
+				idle, drawn = 0, now
+			} else if idle++; idle >= idleFrames {
+				// Nothing is changing. Stop waking up every frame until
+				// there is something to draw, see [Program.wakeRenderer].
+				ticker.Stop()
+				parked = true
 			}
 		}
 	}()
