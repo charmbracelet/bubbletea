@@ -9,7 +9,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
+	"charm.land/cvt"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -184,4 +186,155 @@ func BenchmarkCursedRenderer_changedRows(b *testing.B) {
 			}
 		})
 	}
+}
+
+// TestCursedRenderer_changedRowsOnScreen sends what the renderer writes
+// through a terminal emulator, frame after frame, and compares the screen with
+// the same frame drawn by a fresh renderer on a fresh emulator. The frames are
+// those of a program with a header and a footer around a body that scrolls,
+// has a row edited or pinned in place, or is replaced, under either width
+// method. So rows move while frames are drawn row by row, and the terminal
+// renderer scrolls the screen rather than drawing them again when it can,
+// which also moves rows the frame left alone, such as a pinned one: every row
+// must still come out right.
+func TestCursedRenderer_changedRowsOnScreen(t *testing.T) {
+	t.Parallel()
+
+	const w, h = 40, 14
+	const body = h - 2
+	for _, m := range []ansi.Method{ansi.WcWidth, ansi.GraphemeWidth} {
+		rng := rand.New(rand.NewPCG(3, 4))
+
+		// A row of words, or with a flaw that leaves something open for the
+		// next row, but never a cut-off rune: the renderer passes that through
+		// as it is, and terminals differ on what it shows.
+		row := func(flawed bool) string {
+			for {
+				r := strings.Split(rowsFrame(rng, w, 1, map[int]bool{0: flawed}), "\n")[0]
+				if utf8.ValidString(r) {
+					return r
+				}
+			}
+		}
+		// The document has blank and repeated rows, which scrolling must
+		// tell apart.
+		doc := make([]string, 120)
+		for i := range doc {
+			switch rng.IntN(8) {
+			case 0:
+				doc[i] = ""
+			case 1:
+				doc[i] = doc[max(i-1, 0)]
+			default:
+				doc[i] = row(false)
+			}
+		}
+
+		term := newTestEmulator(t, w, h)
+		r := newCursedRenderer(term, []string{"TERM=xterm-256color"}, w, h)
+		r.start()
+		r.setWidthMethod(m)
+
+		top, pin, pinned, footer := 0, -1, "", "\x1b[7m status \x1b[m"
+		var rowByRow, scrolled int
+		for i := range 1000 {
+			moved := false
+			switch k := rng.IntN(10); {
+			case k < 5: // scroll, mostly by a few rows
+				n := rng.IntN(3) + 1
+				if rng.IntN(4) == 0 {
+					n = rng.IntN(body) + 1
+				}
+				if rng.IntN(2) == 0 {
+					n = -n
+				}
+				was := top
+				top = min(max(top+n, 0), len(doc)-body)
+				moved = top != was
+			case k < 7:
+				doc[top+rng.IntN(body)] = row(rng.IntN(4) == 0)
+			case k < 8: // pin a row in place while the others scroll, or let it go
+				if pin < 0 {
+					pin, pinned = rng.IntN(body), "\x1b[44m pinned \x1b[m"+row(false)
+				} else {
+					pin = -1
+				}
+			case k < 9:
+				footer = fmt.Sprintf("\x1b[7m status %d \x1b[m", i)
+			default:
+				for y := top; y < top+body; y++ {
+					doc[y] = row(false)
+				}
+			}
+
+			rows := append([]string{"\x1b[1mheader\x1b[m"}, doc[top:top+body]...)
+			if pin >= 0 {
+				rows[1+pin] = pinned
+			}
+			v := NewView(strings.Join(append(rows, footer), "\n"))
+			v.AltScreen = true
+			checked := r.checked
+			r.render(v)
+			if _, err := r.flush(false); err != nil {
+				t.Fatal(err)
+			}
+			if checked && r.checked {
+				rowByRow++
+				if moved {
+					scrolled++
+				}
+			}
+
+			want := newTestEmulator(t, w, h)
+			fresh := newCursedRenderer(want, []string{"TERM=xterm-256color"}, w, h)
+			fresh.start()
+			fresh.setWidthMethod(m)
+			fresh.render(v)
+			if _, err := fresh.flush(false); err != nil {
+				t.Fatal(err)
+			}
+			for y := range h {
+				for x := range w {
+					if got, exp := emulatorCell(term, x, y), emulatorCell(want, x, y); !got.Equal(&exp) {
+						t.Fatalf("method %d, frame %d, cell %d,%d is %+v, want %+v\n got %q\nwant %q",
+							m, i, x, y, got, exp, emulatorRow(term, y), emulatorRow(want, y))
+					}
+				}
+			}
+			_ = want.Close()
+		}
+		// Make sure the frames exercised what they are here for.
+		if rowByRow < 300 || scrolled < 100 {
+			t.Fatalf("method %d: %d frames drawn row by row, %d of them scrolled", m, rowByRow, scrolled)
+		}
+	}
+}
+
+// newTestEmulator returns a terminal emulator of the given size whose replies
+// to queries are read and dropped, so writing a query never blocks.
+func newTestEmulator(t *testing.T, w, h int) *cvt.Emulator {
+	t.Helper()
+
+	em := cvt.NewEmulator(w, h)
+	go func() { _, _ = io.Copy(io.Discard, em) }()
+	t.Cleanup(func() { _ = em.Close() })
+	return em
+}
+
+// emulatorCell is the cell at x, y of the emulator's screen, a blank one when
+// it has none.
+func emulatorCell(em *cvt.Emulator, x, y int) uv.Cell {
+	if c := em.CellAt(x, y); c != nil {
+		return *c
+	}
+	return uv.EmptyCell
+}
+
+// emulatorRow is the text of row y of the emulator's screen.
+func emulatorRow(em *cvt.Emulator, y int) string {
+	var b strings.Builder
+	for x := range em.Width() {
+		b.WriteString(emulatorCell(em, x, y).Content)
+	}
+	return b.String()
 }
