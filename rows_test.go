@@ -190,7 +190,7 @@ func BenchmarkCursedRenderer_changedRows(b *testing.B) {
 
 // TestCursedRenderer_changedRowsOnScreen sends what the renderer writes
 // through a terminal emulator, frame after frame, and compares the screen with
-// the same frame drawn by a fresh renderer on a fresh emulator. The frames are
+// the same frame drawn by a fresh renderer on a reset emulator. The frames are
 // those of a program with a header and a footer around a body that scrolls,
 // has a row edited or pinned in place, or is replaced, under either width
 // method. So rows move while frames are drawn row by row, and the terminal
@@ -230,7 +230,8 @@ func TestCursedRenderer_changedRowsOnScreen(t *testing.T) {
 			}
 		}
 
-		term := newTestEmulator(t, w, h)
+		term, want := newTestEmulator(w, h), newTestEmulator(w, h)
+		t.Cleanup(func() { _, _ = term.Close(), want.Close() })
 		r := newCursedRenderer(term, []string{"TERM=xterm-256color"}, w, h)
 		r.start()
 		r.setWidthMethod(m)
@@ -285,7 +286,9 @@ func TestCursedRenderer_changedRowsOnScreen(t *testing.T) {
 				}
 			}
 
-			want := newTestEmulator(t, w, h)
+			if _, err := io.WriteString(want, ansi.ResetInitialState); err != nil {
+				t.Fatal(err)
+			}
 			fresh := newCursedRenderer(want, []string{"TERM=xterm-256color"}, w, h)
 			fresh.start()
 			fresh.setWidthMethod(m)
@@ -301,7 +304,6 @@ func TestCursedRenderer_changedRowsOnScreen(t *testing.T) {
 					}
 				}
 			}
-			_ = want.Close()
 		}
 		// Make sure the frames exercised what they are here for.
 		if rowByRow < 300 || scrolled < 100 {
@@ -311,13 +313,11 @@ func TestCursedRenderer_changedRowsOnScreen(t *testing.T) {
 }
 
 // newTestEmulator returns a terminal emulator of the given size whose replies
-// to queries are read and dropped, so writing a query never blocks.
-func newTestEmulator(t *testing.T, w, h int) *cvt.Emulator {
-	t.Helper()
-
+// to queries are read and dropped, so writing a query never blocks. Closing it
+// stops the reading.
+func newTestEmulator(w, h int) *cvt.Emulator {
 	em := cvt.NewEmulator(w, h)
 	go func() { _, _ = io.Copy(io.Discard, em) }()
-	t.Cleanup(func() { _ = em.Close() })
 	return em
 }
 
