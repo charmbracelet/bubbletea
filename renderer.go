@@ -70,6 +70,9 @@ type renderer interface {
 	// reportsProgramResume reports whether the program is telling the
 	// terminal how to resume it. See [View.ProgramResume].
 	reportsProgramResume() bool
+
+	// setImageCaps sets how images are drawn.
+	setImageCaps(imageCaps)
 }
 
 type printLineMessage struct {

@@ -60,3 +60,6 @@ func (n nilRenderer) onMouse(MouseMsg) Cmd {
 
 // reportsProgramResume implements the Renderer interface.
 func (nilRenderer) reportsProgramResume() bool { return false }
+
+// setImageCaps implements the Renderer interface.
+func (nilRenderer) setImageCaps(imageCaps) {}

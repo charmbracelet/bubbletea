@@ -271,6 +271,35 @@ there are [Go Docs][docs].
 [examples]: https://github.com/charmbracelet/bubbletea/tree/main/examples
 [docs]: https://pkg.go.dev/charm.land/bubbletea/v2?tab=doc
 
+## Images
+
+A view can show pictures. Put an `image.Image` in `View.Images`, with its
+position and size in cells:
+
+```go
+func (m model) View() tea.View {
+    v := tea.NewView("Look at this cat!" + strings.Repeat("\n", 5))
+    v.Images = []tea.Image{{Image: m.cat, X: 20, Width: 12, Height: 6}}
+    return v
+}
+```
+
+Bubble Tea draws it the best way the terminal supports: with the Kitty
+graphics protocol in kitty and Ghostty, iTerm2 inline images in iTerm2 and
+WezTerm, or Sixel in foot, xterm, Windows Terminal, and others. Any other
+terminal gets colored half blocks, so images show up everywhere. An image
+covers the text in its cells and is cut off at the edges of the view. To move
+it, change `X` and `Y`. To remove it, leave it out of the view.
+
+Inside tmux, Kitty graphics go through tmux's passthrough, which needs `set -g
+allow-passthrough on`, and tmux draws Sixel images itself when it supports
+them. Inside GNU screen, images are drawn with half blocks.
+
+See the [image example][image] and the [docs][image-docs] for more.
+
+[image]: https://github.com/charmbracelet/bubbletea/tree/main/examples/image
+[image-docs]: https://pkg.go.dev/charm.land/bubbletea/v2#Image
+
 ## Debugging
 
 ### Debugging with Delve
