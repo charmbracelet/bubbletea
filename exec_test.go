@@ -4,9 +4,14 @@ package tea
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -245,5 +250,263 @@ func TestExecProcessAltscreenNoLeak(t *testing.T) {
 	}
 	if enter != leave {
 		t.Errorf("alt screen enter/leave unbalanced: enters=%d leaves=%d (output: %q)", enter, leave, out)
+	}
+}
+
+// blockingExecCommand is an ExecCommand that holds the terminal until it is
+// ended, so that a test can act on the program meanwhile.
+type blockingExecCommand struct {
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func newBlockingExecCommand() *blockingExecCommand {
+	return &blockingExecCommand{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+}
+
+func (*blockingExecCommand) SetStdin(io.Reader)  {}
+func (*blockingExecCommand) SetStdout(io.Writer) {}
+func (*blockingExecCommand) SetStderr(io.Writer) {}
+
+func (c *blockingExecCommand) Run() error {
+	close(c.started)
+	<-c.release
+	return nil
+}
+
+// end ends the command, or lets it end at once if it hasn't started yet.
+func (c *blockingExecCommand) end() {
+	c.once.Do(func() { close(c.release) })
+}
+
+// initCmdModel runs cmd at startup and otherwise does nothing: the program
+// ends when it is killed, or when cmd quits it.
+type initCmdModel struct {
+	cmd       Cmd
+	altScreen bool
+}
+
+func (m initCmdModel) Init() Cmd               { return m.cmd }
+func (m initCmdModel) Update(Msg) (Model, Cmd) { return m, nil }
+
+func (m initCmdModel) View() View {
+	v := NewView("view")
+	v.AltScreen = m.altScreen
+	return v
+}
+
+// startExecProgram starts a program of m, which runs c. Its input is a pipe,
+// so that it uses the native cancelreader rather than its no-op fallback.
+// Cleanup stops the program, ends c and closes the pipe, should the test end
+// before the program does.
+func startExecProgram(t *testing.T, c *blockingExecCommand, m Model, opts ...ProgramOption) (*Program, <-chan error) {
+	t.Helper()
+	in, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts = append([]ProgramOption{
+		WithInput(in),
+		WithOutput(io.Discard),
+		WithWindowSize(80, 24),
+		WithoutSignalHandler(),
+	}, opts...)
+	p := NewProgram(m, opts...)
+
+	result := make(chan error, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, err := p.Run()
+		result <- err
+	}()
+	t.Cleanup(func() {
+		p.Kill()
+		c.end()
+		<-done
+		_ = in.Close()
+		_ = w.Close()
+	})
+	return p, result
+}
+
+// waitForExec waits for c to start.
+func waitForExec(t *testing.T, c *blockingExecCommand) {
+	t.Helper()
+	select {
+	case <-c.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("exec command did not start")
+	}
+}
+
+// runUntilKilled waits for Run to return the error of a killed program.
+func runUntilKilled(t *testing.T, result <-chan error) {
+	t.Helper()
+	select {
+	case err := <-result:
+		if !errors.Is(err, ErrProgramKilled) {
+			t.Fatalf("expected %v, got %v", ErrProgramKilled, err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("program did not stop")
+	}
+}
+
+// TestProgramShutdownDuringExec is a regression test for #1923. A program
+// that is killed, or whose context is canceled, while an Exec command holds
+// the terminal must leave the terminal released: its shutdown has restored
+// the terminal, and nothing would restore it again after taking it back. Nor
+// may the shutdown write the renderer's reset sequences a second time.
+func TestProgramShutdownDuringExec(t *testing.T) {
+	t.Parallel()
+	for _, kill := range []bool{false, true} {
+		name := "context"
+		if kill {
+			name = "kill"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			var out safeBuffer
+			c := newBlockingExecCommand()
+			called := make(chan error, 1)
+			m := initCmdModel{
+				cmd: Exec(c, func(err error) Msg {
+					called <- err
+					return nil
+				}),
+				altScreen: true,
+			}
+			p, result := startExecProgram(t, c, m, WithContext(ctx), WithOutput(&out))
+
+			waitForExec(t, c)
+			if kill {
+				p.Kill()
+			} else {
+				cancel()
+			}
+			c.end()
+			runUntilKilled(t, result)
+
+			if p.cancelReader != nil {
+				t.Error("the program took the terminal back after it shut down")
+			}
+			select {
+			case err := <-called:
+				if err != nil {
+					t.Errorf("expected the command's own result, got %v", err)
+				}
+			default:
+				t.Error("the exec callback was not called")
+			}
+
+			const (
+				enterAlt = "\x1b[?1049h"
+				leaveAlt = "\x1b[?1049l"
+			)
+			output := out.since(0)
+			enter := strings.Count(output, enterAlt)
+			leave := strings.Count(output, leaveAlt)
+			if enter == 0 {
+				t.Errorf("expected the program to enter the alt screen, got output: %q", output)
+			}
+			if enter != leave {
+				t.Errorf("alt screen enter/leave unbalanced: enters=%d leaves=%d (output: %q)", enter, leave, output)
+			}
+		})
+	}
+}
+
+// TestKillRacesExec checks that Kill is safe to call while the event loop
+// hands the terminal to an Exec command and takes it back (#1923). Kill is
+// called as the command is sent, without waiting for the event loop, so it
+// runs alongside both. Run it with -race.
+func TestKillRacesExec(t *testing.T) {
+	t.Parallel()
+	for range 20 {
+		c := newBlockingExecCommand()
+		c.end() // The command ends at once.
+		execCmd := Exec(c, nil)
+		sent := make(chan struct{})
+		m := initCmdModel{cmd: func() Msg {
+			close(sent)
+			return execCmd()
+		}}
+		p, result := startExecProgram(t, c, m)
+		go func() {
+			select {
+			case <-sent:
+				p.Kill()
+			case <-t.Context().Done():
+			}
+		}()
+		runUntilKilled(t, result)
+
+		if p.cancelReader != nil {
+			t.Error("the program took the terminal back after it was killed")
+		}
+	}
+}
+
+// TestExecKeepsWithoutSignals checks that a program run WithoutSignals still
+// ignores signals once an Exec command gives the terminal back.
+func TestExecKeepsWithoutSignals(t *testing.T) {
+	t.Parallel()
+	c := newBlockingExecCommand()
+	c.end()
+	m := initCmdModel{cmd: Exec(c, func(error) Msg { return QuitMsg{} })}
+	p, result := startExecProgram(t, c, m, WithoutSignals())
+
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("program did not stop")
+	}
+	if !p.ignoringSignals() {
+		t.Error("the program handles signals after an Exec command")
+	}
+}
+
+// TestRunHandlesSignalsAfterKillDuringExec checks that a program killed while
+// an Exec command holds the terminal handles signals again when it is run
+// anew, although its terminal was left released.
+func TestRunHandlesSignalsAfterKillDuringExec(t *testing.T) {
+	t.Parallel()
+	c := newBlockingExecCommand()
+	var (
+		p       *Program
+		runs    int
+		ignored bool
+	)
+	m := initCmdModel{cmd: func() Msg {
+		runs++
+		if runs == 1 {
+			return Exec(c, nil)()
+		}
+		ignored = p.ignoringSignals()
+		return QuitMsg{}
+	}}
+	p, result := startExecProgram(t, c, m)
+
+	waitForExec(t, c)
+	p.Kill()
+	c.end()
+	runUntilKilled(t, result)
+
+	if _, err := p.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if ignored {
+		t.Error("the program ignores signals when run again")
 	}
 }
