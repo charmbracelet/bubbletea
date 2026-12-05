@@ -1572,6 +1572,35 @@ func (p *Program) releaseTerminal(reset bool) error {
 	return p.restoreTerminalState()
 }
 
+// handOffTerminal releases the terminal to another process, such as an Exec
+// command, or the shell when the program suspends. It holds runMu, as Kill
+// does, so that a concurrent Kill doesn't tear down the input the release is
+// still using. Once the program is shutting down there is nothing to hand off,
+// and it returns [ErrProgramKilled].
+func (p *Program) handOffTerminal(reset bool) error {
+	p.runMu.Lock()
+	defer p.runMu.Unlock()
+
+	if p.ctx.Err() != nil {
+		return ErrProgramKilled
+	}
+	return p.releaseTerminal(reset)
+}
+
+// takeBackTerminal restores the terminal after [Program.handOffTerminal],
+// holding runMu like it. If the program started shutting down meanwhile, it
+// leaves the terminal released. Shutdown restores the terminal once, and
+// taking it back after that would leave it in raw mode when the program exits.
+func (p *Program) takeBackTerminal() error {
+	p.runMu.Lock()
+	defer p.runMu.Unlock()
+
+	if p.ctx.Err() != nil {
+		return nil
+	}
+	return p.RestoreTerminal()
+}
+
 // RestoreTerminal reinitializes the Program's input reader, restores the
 // terminal to the former state when the program was running, and repaints.
 // Use it to reinitialize a Program after running ReleaseTerminal.

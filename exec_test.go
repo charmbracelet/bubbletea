@@ -4,6 +4,9 @@ package tea
 
 import (
 	"bytes"
+	"errors"
+	"io"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -245,5 +248,143 @@ func TestExecProcessAltscreenNoLeak(t *testing.T) {
 	}
 	if enter != leave {
 		t.Errorf("alt screen enter/leave unbalanced: enters=%d leaves=%d (output: %q)", enter, leave, out)
+	}
+}
+
+// blockingExecCommand is an ExecCommand that holds the terminal until it is
+// released, so that a test can act on the program meanwhile.
+type blockingExecCommand struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func newBlockingExecCommand() *blockingExecCommand {
+	return &blockingExecCommand{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+}
+
+func (*blockingExecCommand) SetStdin(io.Reader)  {}
+func (*blockingExecCommand) SetStdout(io.Writer) {}
+func (*blockingExecCommand) SetStderr(io.Writer) {}
+
+func (c *blockingExecCommand) Run() error {
+	close(c.started)
+	<-c.release
+	return nil
+}
+
+// execKillModel runs cmd at startup and then does nothing, so that only Kill
+// ends the program.
+type execKillModel struct{ cmd Cmd }
+
+func (m execKillModel) Init() Cmd               { return m.cmd }
+func (m execKillModel) Update(Msg) (Model, Cmd) { return m, nil }
+func (m execKillModel) View() View              { return NewView("view") }
+
+// runUntilKilled waits for Run to return the error of a killed program.
+func runUntilKilled(t *testing.T, result <-chan error) {
+	t.Helper()
+	select {
+	case err := <-result:
+		if !errors.Is(err, ErrProgramKilled) {
+			t.Fatalf("expected %v, got %v", ErrProgramKilled, err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("program did not stop")
+	}
+}
+
+// TestKillDuringExecKeepsTerminalReleased is a regression test for #1923. A
+// program killed while an Exec command holds the terminal must not take the
+// terminal back when the command ends: Kill has restored it already, and
+// nothing would restore it again, so the shell would be left in raw mode.
+func TestKillDuringExecKeepsTerminalReleased(t *testing.T) {
+	t.Parallel()
+
+	in, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	defer w.Close()
+
+	c := newBlockingExecCommand()
+	called := make(chan error, 1)
+	cmd := Exec(c, func(err error) Msg {
+		called <- err
+		return nil
+	})
+	p := NewProgram(execKillModel{cmd},
+		WithInput(in),
+		WithOutput(io.Discard),
+		WithWindowSize(80, 24),
+		WithoutSignalHandler(),
+	)
+	result := make(chan error, 1)
+	go func() { _, err := p.Run(); result <- err }()
+
+	select {
+	case <-c.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("exec command did not start")
+	}
+	p.Kill()
+	close(c.release)
+	runUntilKilled(t, result)
+
+	if p.cancelReader != nil {
+		t.Error("the program took the terminal back after it was killed")
+	}
+	select {
+	case err := <-called:
+		if err != nil {
+			t.Errorf("expected the command's own result, got %v", err)
+		}
+	default:
+		t.Error("the exec callback was not called")
+	}
+}
+
+// TestKillRacesExec checks that Kill is safe to call while the event loop
+// hands the terminal to an Exec command and takes it back (#1923). Kill is
+// called as the command is sent, without waiting for the event loop, so it
+// runs alongside both. Run it with -race.
+func TestKillRacesExec(t *testing.T) {
+	t.Parallel()
+	for range 20 {
+		in, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		c := newBlockingExecCommand()
+		close(c.release) // The command ends at once.
+		execCmd := Exec(c, nil)
+		sent := make(chan struct{})
+		cmd := func() Msg {
+			close(sent)
+			return execCmd()
+		}
+		p := NewProgram(execKillModel{cmd},
+			WithInput(in),
+			WithOutput(io.Discard),
+			WithWindowSize(80, 24),
+			WithoutSignalHandler(),
+		)
+		result := make(chan error, 1)
+		go func() { _, err := p.Run(); result <- err }()
+		go func() {
+			<-sent
+			p.Kill()
+		}()
+		runUntilKilled(t, result)
+
+		if p.cancelReader != nil {
+			t.Error("the program took the terminal back after it was killed")
+		}
+		_ = in.Close()
+		_ = w.Close()
 	}
 }
