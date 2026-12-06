@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -179,6 +180,9 @@ func (m inputShutdownModel) Update(msg Msg) (Model, Cmd) {
 func (inputShutdownModel) View() View { return NewView("ready") }
 
 func TestProgramCanceledInput(t *testing.T) {
+	if runtime.GOARCH == "wasm" {
+		t.Skip("WebAssembly has no pipes and no native cancelreader")
+	}
 	for _, kill := range []bool{false, true} {
 		name := "context"
 		if kill {

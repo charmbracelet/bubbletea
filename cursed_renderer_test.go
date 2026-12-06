@@ -577,7 +577,8 @@ func TestCursedRenderer_insertAboveLineBoundaries(t *testing.T) {
 			t.Parallel()
 
 			var out bytes.Buffer
-			r := newCursedRenderer(&out, []string{"TERM=xterm-256color"}, width, 2)
+			// The screen has room for the lines above the view.
+			r := newCursedRenderer(&out, []string{"TERM=xterm-256color"}, width, 8)
 			r.render(NewView("view\nview"))
 			if _, err := r.flush(false); err != nil {
 				t.Fatal(err)
@@ -740,5 +741,71 @@ func TestCursedRenderer_insertAboveDownsamplesColors(t *testing.T) {
 		if !strings.Contains(got, ansi.EraseLineRight) {
 			t.Errorf("%s: expected EraseLineRight sequence to survive, got %q", name, got)
 		}
+	}
+}
+
+// Lines printed above an inline frame that don't fit on the screen with it go
+// into the scrollback. The frame stays whole: rather than scrolled up into the
+// scrollback to make room, it's erased, the lines are written where it was,
+// and it's drawn again below them.
+func TestCursedRenderer_insertAboveNoRoom(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name  string
+		rows  int // of the frame, on a 6-row screen
+		lines string
+	}{
+		{"frame as tall as the screen", 6, "printed"},
+		{"frame taller than the screen", 8, "printed"},
+		{"lines taller than the room above", 5, "printed\nprinted"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var out bytes.Buffer
+			r := newCursedRenderer(&out, []string{"TERM=xterm-256color"}, 12, 6)
+			var rows []string
+			for i := range tt.rows {
+				rows = append(rows, fmt.Sprintf("row%d", i))
+			}
+			r.render(NewView(strings.Join(rows, "\n")))
+			if _, err := r.flush(false); err != nil {
+				t.Fatal(err)
+			}
+			_, y := r.scr.Position()
+			out.Reset()
+
+			if err := r.insertAbove(tt.lines); err != nil {
+				t.Fatal(err)
+			}
+			got := out.String()
+			// The erase doesn't start in the frame's top left cell. When the
+			// frame fills the screen, that's the screen's corner, and tmux
+			// takes an erase from there for a clear and first copies the
+			// screen into its scrollback.
+			erase := "\r" + ansi.CursorUp(y) + ansi.EraseLineRight + ansi.CursorForward(1) + ansi.EraseScreenBelow + "\r"
+			if !strings.HasPrefix(got, erase) {
+				t.Fatalf("expected the frame to be erased from its top with %q, got %q", erase, got)
+			}
+			// The rows of the frame the screen shows are drawn below the lines.
+			want := strings.Split(tt.lines, "\n")
+			want = append(want, rows[max(len(rows)-6, 0):]...)
+			assertInOrder(t, got, want...)
+		})
+	}
+
+	// When the lines fit above the frame, room is made for them, and the
+	// frame isn't drawn again.
+	var out bytes.Buffer
+	r := newCursedRenderer(&out, []string{"TERM=xterm-256color"}, 12, 6)
+	r.render(NewView("row0\nrow1\nrow2\nrow3\nrow4"))
+	if _, err := r.flush(false); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := r.insertAbove("printed"); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); !strings.Contains(got, ansi.InsertLine(1)+ansi.EraseLineRight+"printed") || strings.Contains(got, "row") {
+		t.Fatalf("expected the line to be inserted above the frame, got %q", got)
 	}
 }

@@ -1,3 +1,5 @@
+//go:build !js && !wasip1
+
 package tea
 
 import (
@@ -8,8 +10,6 @@ import (
 	"testing"
 	"time"
 )
-
-type execFinishedMsg struct{ err error }
 
 type testExecModel struct {
 	cmd string
@@ -50,13 +50,6 @@ func (m *testExecModel) View() View {
 type spyRenderer struct {
 	renderer
 	calledReset bool
-}
-
-func successExecCommand() *exec.Cmd {
-	if runtime.GOOS == "windows" {
-		return exec.Command("cmd", "/c", "exit 0")
-	}
-	return exec.Command("true")
 }
 
 func TestTeaExec(t *testing.T) {

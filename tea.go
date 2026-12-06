@@ -7,6 +7,19 @@
 // A tutorial is available at https://github.com/charmbracelet/bubbletea/tree/main/tutorials
 //
 // Example programs can be found at https://github.com/charmbracelet/bubbletea/tree/main/examples
+//
+// # WebAssembly
+//
+// Programs build for GOOS=js and GOOS=wasip1 with GOARCH=wasm. There, Bubble
+// Tea doesn't open a TTY or put the terminal in raw mode, and the window size
+// comes from COLUMNS and LINES (80x24 by default). There are no resize
+// signals, so the host should send a [WindowSizeMsg] when the size changes.
+//
+// When a wasip1 program runs in a real terminal, for example under wasmtime,
+// stdin stays in the terminal's line mode: keys are echoed and only arrive
+// after Enter. Put the terminal in raw mode around the runtime instead:
+//
+//	stty raw -echo; wasmtime app.wasm; stty sane
 package tea
 
 import (
@@ -159,6 +172,23 @@ type View struct {
 	// [ProgramStateError], or [ProgramStateIdle] before quitting rather than
 	// leaving a working or blocked status behind.
 	ProgramStatus *ProgramStatus
+
+	// ProgramResume when not nil, tells the terminal how to resume the
+	// program after the terminal restarts, using the Program Resume Protocol
+	// (OSC 7577). Support depends on the terminal: one that supports it sets
+	// the OSC7577_TOKEN environment variable (see [EnvMsg]), and nothing is
+	// reported without it. Resuming is a hint the terminal may ignore.
+	//
+	// Changing it sends a new report, and setting it back to nil, or to a
+	// command that can't be reported, clears the record. It is reported again
+	// when the program gets the terminal back after a suspend or [Exec].
+	// While it is set, programs started with [ExecProcess] don't inherit the
+	// token, so they can't take the program's place.
+	//
+	// It is not cleared when the program exits, because a program that exits
+	// as the terminal closes must keep it. When the user quits, leave it nil
+	// in the last view so the terminal doesn't bring the program back.
+	ProgramResume *ProgramResume
 
 	// AltScreen puts the program in the alternate screen buffer
 	// (i.e. the program goes into full window mode). Note that the altscreen will
@@ -573,8 +603,8 @@ type Program struct {
 	// rendererDone is used to stop the renderer.
 	rendererDone chan struct{}
 
-	// rendererWake wakes the renderer when it has stopped its ticker because
-	// nothing was changing. See [Program.startRenderer].
+	// rendererWake tells the renderer there is something to draw. See
+	// [Program.startRenderer].
 	rendererWake chan struct{}
 
 	// Initial window size. Mainly used for testing.
@@ -947,8 +977,10 @@ func (p *Program) render(model Model) {
 	}
 }
 
-// wakeRenderer restarts the renderer's ticker if it was stopped because
-// nothing was changing. It never blocks.
+// wakeRenderer tells the renderer there is something to draw. It draws right
+// away if the last frame is at least a frame old, and otherwise on the next
+// tick, restarting its ticker if it was stopped because nothing was changing.
+// It never blocks.
 func (p *Program) wakeRenderer() {
 	select {
 	case p.rendererWake <- struct{}{}:
@@ -1109,7 +1141,8 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 		p.input = nil
 	} else if p.input == nil {
 		p.input = os.Stdin
-		if !term.IsTerminal(os.Stdin.Fd()) {
+		// WebAssembly uses runtime-managed stdin without a TTY to open.
+		if ttySupported && !term.IsTerminal(os.Stdin.Fd()) {
 			ttyIn, ttyOut, err := OpenTTY()
 			if err != nil {
 				return p.initialModel, fmt.Errorf("bubbletea: error opening TTY: %w", err)
@@ -1161,6 +1194,10 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 		}
 
 		width, height = p.fallbackDimensions(w, h)
+	} else if !ttySupported {
+		// WebAssembly has no terminal to query, so fall back to
+		// COLUMNS/LINES or the defaults. Elsewhere non-TTY output keeps 0x0.
+		width, height = p.fallbackDimensions(width, height)
 	}
 
 	p.width, p.height = width, height
@@ -1608,46 +1645,56 @@ func (p *Program) startRenderer() {
 		defer ticker.Stop()
 
 		var (
-			idle    int       // consecutive frames with nothing to draw
-			parked  bool      // whether the ticker is stopped
-			realign bool      // whether the ticker runs a shortened interval
-			last    time.Time // when the ticker last fired
+			idle   int  // consecutive frames with nothing to draw
+			parked bool // whether the ticker is stopped
+			// When the last frame was drawn, or a wake last flushed. The
+			// renderer starts as if it had just drawn one, so the first
+			// frame waits a tick for the program's first messages, such as
+			// its window size.
+			drawn = time.Now()
 		)
 		for {
+			var now time.Time
 			select {
 			case <-p.rendererDone:
 				return
 
 			case <-p.rendererWake:
-				if !parked {
+				now = time.Now()
+				if now.Sub(drawn) < framerate || !p.renderer.changed() {
+					// The last frame is too recent to draw another one, or
+					// the view is as drawn: the next tick flushes whatever
+					// there is, as it would without the wake. A tick with
+					// nothing to draw doesn't count as a frame, or a change
+					// would always wait for the next tick.
+					if parked {
+						parked = false
+						ticker.Reset(framerate)
+					}
 					continue
 				}
-				// Resume on the same frame boundaries as if the ticker had
-				// never stopped, so frames are drawn exactly when they
-				// would have been.
-				parked, realign = false, true
-				ticker.Reset(framerate - time.Since(last)%framerate)
+				// Draw right away rather than on the next tick, and tick on
+				// from now.
+				drawn, parked = now, false
+				ticker.Reset(framerate)
 
-			case last = <-ticker.C:
-				if realign {
-					realign = false
-					ticker.Reset(framerate)
-				}
-				drew, ok := p.flushFrame()
-				if !ok {
-					// The renderer panicked and the program is shutting
-					// down. Stop drawing and wait for stopRenderer.
-					<-p.rendererDone
-					return
-				}
-				if drew {
-					idle = 0
-				} else if idle++; idle >= idleFrames {
-					// Nothing is changing. Stop waking up every frame until
-					// there is something to draw, see [Program.wakeRenderer].
-					ticker.Stop()
-					parked = true
-				}
+			case now = <-ticker.C:
+			}
+
+			drew, ok := p.flushFrame()
+			if !ok {
+				// The renderer panicked and the program is shutting down.
+				// Stop drawing and wait for stopRenderer.
+				<-p.rendererDone
+				return
+			}
+			if drew {
+				idle, drawn = 0, now
+			} else if idle++; idle >= idleFrames {
+				// Nothing is changing. Stop waking up every frame until
+				// there is something to draw, see [Program.wakeRenderer].
+				ticker.Stop()
+				parked = true
 			}
 		}
 	}()
