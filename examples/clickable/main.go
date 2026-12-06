@@ -156,7 +156,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 
-			// Are we hoving over a dialog box?
+			// Are we hovering over a dialog box?
 			for i := range m.dialogs {
 
 				d := &m.dialogs[i]
