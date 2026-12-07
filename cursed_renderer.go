@@ -1010,9 +1010,17 @@ func (s *cursedRenderer) insertAbove(str string) error {
 	// which must not take the lines with it.
 	if redraw && !s.view.AltScreen {
 		// The lines go out in the same update as the frame drawn below them.
-		// They pass through the screen, whose color profile conversion is
-		// applied when it flushes.
-		_, _ = s.scr.WriteString(sb.String())
+		// TerminalRenderer.WriteString appends raw bytes, so convert their colors
+		// first; the screen's conversion applies only to styled cells it renders.
+		var converted bytes.Buffer
+		dst := io.Writer(&converted)
+		if s.profile > colorprofile.NoTTY {
+			dst = &colorprofile.Writer{Forward: &converted, Profile: s.profile}
+		}
+		if _, err := io.WriteString(dst, sb.String()); err != nil {
+			return fmt.Errorf("bubbletea: error converting insert above colors: %w", err)
+		}
+		_, _ = s.scr.WriteString(converted.String())
 		if _, err := s.flushLocked(false); err != nil {
 			return fmt.Errorf("bubbletea: error flushing after insert above: %w", err)
 		}

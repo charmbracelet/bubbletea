@@ -744,6 +744,46 @@ func TestCursedRenderer_insertAboveDownsamplesColors(t *testing.T) {
 	}
 }
 
+func TestCursedRenderer_insertAboveNoRoomDownsamplesColors(t *testing.T) {
+	t.Parallel()
+
+	red := "\x1b[38;2;255;0;0mred\x1b[0m"
+	insert := func(p colorprofile.Profile) string {
+		var out bytes.Buffer
+		r := newCursedRenderer(&out, []string{"TERM=xterm-256color"}, 12, 3)
+		r.setColorProfile(p)
+		r.render(NewView("row0\nrow1\nrow2"))
+		if _, err := r.flush(false); err != nil {
+			t.Fatal(err)
+		}
+		out.Reset()
+		if err := r.insertAbove(red); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+
+	if got := insert(colorprofile.TrueColor); !strings.Contains(got, "38;2;255;0;0") {
+		t.Errorf("expected TrueColor redraw output to pass through unchanged, got %q", got)
+	}
+
+	got256 := insert(colorprofile.ANSI256)
+	if strings.Contains(got256, "38;2;255;0;0") {
+		t.Errorf("expected truecolor sequence to be downsampled in the redraw path under ANSI256, got %q", got256)
+	}
+	if !strings.Contains(got256, "38;5;") {
+		t.Errorf("expected an ANSI256 color sequence in the redraw path, got %q", got256)
+	}
+
+	gotASCII := insert(colorprofile.ASCII)
+	if strings.Contains(gotASCII, "38;") || strings.Contains(gotASCII, "[31m") {
+		t.Errorf("expected colors to be stripped in the redraw path under ASCII, got %q", gotASCII)
+	}
+	if !strings.Contains(gotASCII, "red") {
+		t.Errorf("expected redrawn text content to survive, got %q", gotASCII)
+	}
+}
+
 // Lines printed above an inline frame that don't fit on the screen with it go
 // into the scrollback. The frame stays whole: rather than scrolled up into the
 // scrollback to make room, it's erased, the lines are written where it was,
