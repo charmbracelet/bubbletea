@@ -1181,3 +1181,42 @@ func TestImagesSharedSequence(t *testing.T) {
 		t.Errorf("on a new background: %d sequences, want 1", len(p.seqs))
 	}
 }
+
+// TestImagesAltScreenRows checks images on the alt screen, where only the
+// rows whose text changed are drawn again: the rows an image covered still
+// get their text back when it goes, and a picture with see-through parts
+// keeps its colors from one frame to the next.
+func TestImagesAltScreenRows(t *testing.T) {
+	t.Parallel()
+	for _, protocol := range []ImageProtocol{ImageProtocolHalfBlocks, ImageProtocolKitty, ImageProtocolSixel, ImageProtocolITerm2} {
+		t.Run(protocol.String(), func(t *testing.T) {
+			t.Parallel()
+			pic := testPicture(4, 8)
+			pic.SetNRGBA(0, 0, color.NRGBA{R: 0xff, A: 0x40})
+			it := newImageTest(t, protocol, 10, 3)
+			view := func(images ...Image) View {
+				v := imageView(images...)
+				v.AltScreen = true
+				return v
+			}
+			shown := view(Image{Image: pic, X: 1, Width: 2, Height: 2})
+
+			it.frame("first", view())
+			it.frame("image", shown)
+			first := it.r.cellbuf.CellAt(1, 0).Clone()
+			it.frame("image again", shown)
+			if got := it.r.cellbuf.CellAt(1, 0); !got.Equal(first) {
+				t.Errorf("image cell changed between equal frames: %+v, then %+v", first, got)
+			}
+
+			it.frame("gone", view())
+			for y, want := range []string{"bc", "jk"} {
+				for x := range 2 {
+					if got := it.r.cellbuf.CellAt(1+x, y).Content; got != string(want[x]) {
+						t.Errorf("cell %d,%d = %q after the image went, want %q", 1+x, y, got, string(want[x]))
+					}
+				}
+			}
+		})
+	}
+}
