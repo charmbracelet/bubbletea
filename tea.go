@@ -1620,7 +1620,6 @@ func (p *Program) startRenderer() {
 
 	// Start the renderer.
 	p.renderer.start()
-	reportPanic := p.panicReporter()
 	go func() {
 		defer ticker.Stop()
 
@@ -1650,7 +1649,7 @@ func (p *Program) startRenderer() {
 					realign = false
 					ticker.Reset(framerate)
 				}
-				drew, ok := p.flushFrame(reportPanic)
+				drew, ok := p.flushFrame()
 				if !ok {
 					// The renderer panicked and the program is shutting
 					// down. Stop drawing and wait for stopRenderer.
@@ -1674,11 +1673,12 @@ func (p *Program) startRenderer() {
 // whether a frame was drawn. If the renderer panics, ok is false and the panic
 // is recovered so the terminal still gets restored. Report it asynchronously so
 // the renderer can receive the shutdown signal even if panic logging blocks.
-func (p *Program) flushFrame(reportPanic func(any, []byte)) (drew, ok bool) {
+func (p *Program) flushFrame() (drew, ok bool) {
 	if !p.disableCatchPanics {
 		defer func() {
 			if r := recover(); r != nil {
 				ok = false
+				reportPanic := p.panicReporter()
 				go reportPanic(r, debug.Stack())
 			}
 		}()
