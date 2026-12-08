@@ -776,6 +776,75 @@ func TestTeaGoroutinePanic(t *testing.T) {
 	}
 }
 
+type panicRestartModel struct {
+	testModel
+	init Cmd
+}
+
+func (m *panicRestartModel) Init() Cmd { return m.init }
+
+type notifyPanic chan struct{}
+
+func (p notifyPanic) String() string {
+	close(p)
+	return "panic from previous run"
+}
+
+func TestTeaLatePanicAcrossRuns(t *testing.T) {
+	for _, waitForNextRun := range []bool{false, true} {
+		t.Run(fmt.Sprintf("waitForNextRun=%t", waitForNextRun), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			started, release := make(chan struct{}), make(chan struct{})
+			reported := make(notifyPanic)
+			m := &panicRestartModel{init: func() Msg {
+				close(started)
+				<-release
+				panic(reported)
+			}}
+			p := NewProgram(m, WithContext(ctx), WithInput(nil), WithOutput(io.Discard), WithoutRenderer(), WithoutSignals())
+			go func() {
+				select {
+				case <-started:
+					p.Quit()
+				case <-ctx.Done():
+				}
+			}()
+			if _, err := p.Run(); err != nil {
+				close(release)
+				t.Fatalf("first run: %v", err)
+			}
+
+			next := make(chan struct{})
+			m.init = func() Msg {
+				close(next)
+				return nil
+			}
+			go func() {
+				if waitForNextRun {
+					select {
+					case <-next:
+					case <-ctx.Done():
+					}
+				}
+				close(release)
+				select {
+				case <-reported:
+				case <-ctx.Done():
+				}
+				select {
+				case <-next:
+					p.Quit()
+				case <-ctx.Done():
+				}
+			}()
+			if _, err := p.Run(); err != nil {
+				t.Fatalf("second run: %v", err)
+			}
+		})
+	}
+}
+
 // flushPanicRenderer panics on every non-closing flush, simulating a renderer
 // crash inside the ticker goroutine started by startRenderer.
 type flushPanicRenderer struct {
