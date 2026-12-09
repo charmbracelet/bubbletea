@@ -130,6 +130,15 @@ application.
   Code
 </a>
 
+### Buttons
+
+The `buttons` example shows how to make parts of the view clickable by giving
+them an ID, with a hover effect, in and out of the alt screen.
+
+<a href="./buttons/main.go">
+  Code
+</a>
+
 ### Package Manager
 
 The `package-manager` example shows how to build an interface for a package

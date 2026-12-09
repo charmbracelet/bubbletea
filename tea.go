@@ -41,6 +41,7 @@ import (
 	"syscall"
 	"time"
 
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
@@ -72,8 +73,9 @@ type Model interface {
 	// and, in response, update the model and/or send a command.
 	Update(Msg) (Model, Cmd)
 
-	// View renders the program's UI, which can be a string or a [Layer]. The
-	// view is rendered after every Update.
+	// View returns the program's UI: its Content, the [View.Layers] drawn
+	// over it, and how the terminal should show them. It's called after
+	// every Update.
 	View() View
 }
 
@@ -107,6 +109,52 @@ type View struct {
 	//  v := tea.NewView("Hello, World!")
 	//  ```
 	Content string
+
+	// Layers are drawn over Content. Each is placed by its X and Y from the
+	// view's top-left cell, and stacked by its Z, highest on top. A layer
+	// inside another is stacked by its own Z too, so give it a higher Z than
+	// its parent to keep it on top.
+	//
+	// Give a layer an ID to make it clickable: Bubble Tea finds the layer
+	// under the mouse and sends [LayerPressMsg], [LayerClickMsg], and
+	// [LayerHoverMsg] with its ID. When layers overlap, the topmost one with
+	// an ID gets the message, and layers without an ID let the mouse through.
+	//
+	// The mouse must be turned on with MouseMode: [MouseModeCellMotion] for
+	// presses and clicks, or [MouseModeAllMotion] for hover too, since hover
+	// needs the mouse's motion. It isn't turned on for you, because it stops
+	// the terminal from selecting text with the mouse. Mouse messages and
+	// OnMouse still work as usual: each layer message comes right after the
+	// mouse message that caused it.
+	//
+	// Outside the alt screen, Bubble Tea asks the terminal which row the view
+	// starts on, and the layers take the mouse once the terminal answers.
+	//
+	// Example:
+	//
+	//  ```go
+	//  func (m model) View() tea.View {
+	//      v := tea.NewView("Save changes?")
+	//      v.Layers = []*lipgloss.Layer{
+	//          lipgloss.NewLayer(button.Render("Yes")).ID("yes").Y(2),
+	//          lipgloss.NewLayer(button.Render("No")).ID("no").X(8).Y(2),
+	//      }
+	//      v.MouseMode = tea.MouseModeCellMotion
+	//      return v
+	//  }
+	//
+	//  func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	//      switch msg := msg.(type) {
+	//      case tea.LayerClickMsg:
+	//          if msg.ID == "yes" {
+	//              return m, save
+	//          }
+	//          return m, tea.Quit
+	//      }
+	//      return m, nil
+	//  }
+	//  ```
+	Layers []*lipgloss.Layer
 
 	// OnMouse is an optional mouse message handler that can be used to
 	// intercept mouse messages that depends on view content from last render.
@@ -242,6 +290,9 @@ type View struct {
 	// receive  a [KeyboardEnhancementsMsg] that indicates which features are
 	// available.
 	KeyboardEnhancements KeyboardEnhancements
+
+	// layers tells which of Layers is where, once the renderer drew them.
+	layers *lipgloss.Compositor
 }
 
 // KeyboardEnhancements describes the requested keyboard enhancement features.
@@ -843,165 +894,193 @@ func (p *Program) handleCommands(cmds chan Cmd) chan struct{} {
 // eventLoop is the central message loop. It receives and handles the default
 // Bubble Tea messages, update the model and triggers redraws.
 func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
+	// Messages to handle before any other: the layer messages of a mouse
+	// event come right after it. See [View.Layers].
+	var next []Msg
 	for {
-		select {
-		case <-p.ctx.Done():
-			return model, nil
-
-		case err := <-p.errs:
-			return model, err
-
-		case msg := <-p.msgs:
-			msg = p.translateInputEvent(msg)
-
-			if size, ok := msg.(WindowSizeMsg); ok && !isPlausibleWindowSize(size.Width, size.Height) {
-				continue
-			}
-
-			// Filter messages.
-			if p.filter != nil {
-				msg = p.filter(model, msg)
-			}
-			if msg == nil {
-				continue
-			}
-
-			// Handle special internal messages.
-			switch msg := msg.(type) {
-			case QuitMsg:
-				return model, nil
-
-			case InterruptMsg:
-				return model, ErrInterrupted
-
-			case SuspendMsg:
-				if suspendSupported {
-					p.suspend()
-				}
-
-			case CapabilityMsg:
-				switch msg.Content {
-				case "RGB", "Tc":
-					if *p.profile != colorprofile.TrueColor {
-						tc := colorprofile.TrueColor
-						p.profile = &tc
-						go p.Send(ColorProfileMsg{*p.profile})
-					}
-				}
-
-			case ModeReportMsg:
-				switch msg.Mode {
-				case ansi.ModeSynchronizedOutput:
-					if msg.Value == ansi.ModeReset {
-						// The terminal supports synchronized output and it's
-						// currently disabled, so we can enable it on the renderer.
-						p.renderer.setSyncdUpdates(true)
-					}
-				case ansi.ModeUnicodeCore:
-					if msg.Value == ansi.ModeReset || msg.Value == ansi.ModeSet || msg.Value == ansi.ModePermanentlySet {
-						p.renderer.setWidthMethod(ansi.GraphemeWidth)
-					}
-				}
-
-			case MouseMsg:
-				switch msg.(type) {
-				case MouseClickMsg, MouseReleaseMsg, MouseWheelMsg, MouseMotionMsg:
-					// Only send mouse messages to the renderer if they are an
-					// actual mouse event.
-					if cmd := p.renderer.onMouse(msg); cmd != nil {
-						go p.Send(cmd())
-					}
-				}
-
-			case readClipboardMsg:
-				p.executeQuery(ansi.RequestSystemClipboard)
-
-			case setClipboardMsg:
-				p.execute(ansi.SetSystemClipboard(string(msg)))
-
-			case readPrimaryClipboardMsg:
-				p.executeQuery(ansi.RequestPrimaryClipboard)
-
-			case setPrimaryClipboardMsg:
-				p.execute(ansi.SetPrimaryClipboard(string(msg)))
-
-			case backgroundColorMsg:
-				p.executeQuery(ansi.RequestBackgroundColor)
-
-			case foregroundColorMsg:
-				p.executeQuery(ansi.RequestForegroundColor)
-
-			case cursorColorMsg:
-				p.executeQuery(ansi.RequestCursorColor)
-
-			case programStatusSupportMsg:
-				p.executeQuery(ansi.RequestProgramStatusSupport)
-
-			case execMsg:
-				// NB: this blocks.
-				p.exec(msg.cmd, msg.fn)
-
-			case terminalVersion:
-				p.executeQuery(ansi.RequestNameVersion)
-
-			case requestCapabilityMsg:
-				p.executeQuery(ansi.RequestTermcap(string(msg)))
-
-			case requestImageSupportMsg:
-				p.startImageQuery(true)
-
-			case imageQueryTimeoutMsg:
-				p.finishImageQuery()
-				continue
-
-			case uv.KittyGraphicsEvent, uv.PrimaryDeviceAttributesEvent, uv.CellSizeEvent,
-				uv.PixelSizeEvent, TerminalVersionMsg:
-				p.imageReply(msg)
-
-			case BatchMsg:
-				go p.execBatchMsg(msg)
-				continue
-
-			case sequenceMsg:
-				go p.execSequenceMsg(msg)
-				continue
-
-			case WindowSizeMsg:
-				p.renderer.resize(msg.Width, msg.Height)
-				p.imageResize(msg)
-
-			case windowSizeMsg:
-				go p.checkResize()
-
-			case requestCursorPosMsg:
-				p.executeQuery(ansi.RequestCursorPositionReport)
-
-			case RawMsg:
-				raw := fmt.Sprint(msg.Msg)
-				p.noteDA1Requests(raw)
-				p.execute(raw)
-
-			case printLineMessage:
-				p.keepWriteErr(p.renderer.insertAbove(msg.messageBody))
-
-			case clearScreenMsg:
-				p.renderer.clearScreen()
-
-			case ColorProfileMsg:
-				p.renderer.setColorProfile(msg.Profile)
-			}
-
-			var cmd Cmd
-			model, cmd = model.Update(msg) // run update
-
+		var msg Msg
+		if len(next) > 0 {
+			msg, next = next[0], next[1:]
+		} else {
 			select {
 			case <-p.ctx.Done():
 				return model, nil
-			case cmds <- cmd: // process command (if any)
+
+			case err := <-p.errs:
+				return model, err
+
+			case msg = <-p.msgs:
+			}
+		}
+
+		msg = p.translateInputEvent(msg)
+
+		// Messages for Bubble Tea itself, which the program doesn't see.
+		switch m := msg.(type) {
+		case hoverCheckMsg:
+			next = append(next, p.renderer.layerHover(false)...)
+			continue
+		case CursorPositionMsg:
+			if p.renderer.cursorPosition(m) {
+				// The renderer asked where its view is.
+				continue
+			}
+		}
+
+		if size, ok := msg.(WindowSizeMsg); ok && !isPlausibleWindowSize(size.Width, size.Height) {
+			continue
+		}
+
+		// Filter messages.
+		if p.filter != nil {
+			msg = p.filter(model, msg)
+		}
+		if msg == nil {
+			continue
+		}
+
+		// Handle special internal messages.
+		switch msg := msg.(type) {
+		case QuitMsg:
+			return model, nil
+
+		case InterruptMsg:
+			return model, ErrInterrupted
+
+		case SuspendMsg:
+			if suspendSupported {
+				p.suspend()
 			}
 
-			p.render(model) // render view
+		case CapabilityMsg:
+			switch msg.Content {
+			case "RGB", "Tc":
+				if *p.profile != colorprofile.TrueColor {
+					tc := colorprofile.TrueColor
+					p.profile = &tc
+					go p.Send(ColorProfileMsg{*p.profile})
+				}
+			}
+
+		case ModeReportMsg:
+			switch msg.Mode {
+			case ansi.ModeSynchronizedOutput:
+				if msg.Value == ansi.ModeReset {
+					// The terminal supports synchronized output and it's
+					// currently disabled, so we can enable it on the renderer.
+					p.renderer.setSyncdUpdates(true)
+				}
+			case ansi.ModeUnicodeCore:
+				if msg.Value == ansi.ModeReset || msg.Value == ansi.ModeSet || msg.Value == ansi.ModePermanentlySet {
+					p.renderer.setWidthMethod(ansi.GraphemeWidth)
+				}
+			}
+
+		case MouseMsg:
+			switch msg.(type) {
+			case MouseClickMsg, MouseReleaseMsg, MouseWheelMsg, MouseMotionMsg:
+				// Only send mouse messages to the renderer if they are an
+				// actual mouse event.
+				cmd, layerMsgs := p.renderer.onMouse(msg)
+				if cmd != nil {
+					go p.Send(cmd())
+				}
+				next = append(next, layerMsgs...)
+			}
+
+		case BlurMsg:
+			// Terminals don't tell when the mouse leaves the window, but it
+			// often has when the window loses focus.
+			next = append(next, p.renderer.layerHover(true)...)
+
+		case readClipboardMsg:
+			p.executeQuery(ansi.RequestSystemClipboard)
+
+		case setClipboardMsg:
+			p.execute(ansi.SetSystemClipboard(string(msg)))
+
+		case readPrimaryClipboardMsg:
+			p.executeQuery(ansi.RequestPrimaryClipboard)
+
+		case setPrimaryClipboardMsg:
+			p.execute(ansi.SetPrimaryClipboard(string(msg)))
+
+		case backgroundColorMsg:
+			p.executeQuery(ansi.RequestBackgroundColor)
+
+		case foregroundColorMsg:
+			p.executeQuery(ansi.RequestForegroundColor)
+
+		case cursorColorMsg:
+			p.executeQuery(ansi.RequestCursorColor)
+
+		case programStatusSupportMsg:
+			p.executeQuery(ansi.RequestProgramStatusSupport)
+
+		case execMsg:
+			// NB: this blocks.
+			p.exec(msg.cmd, msg.fn)
+
+		case terminalVersion:
+			p.executeQuery(ansi.RequestNameVersion)
+
+		case requestCapabilityMsg:
+			p.executeQuery(ansi.RequestTermcap(string(msg)))
+
+		case requestImageSupportMsg:
+			p.startImageQuery(true)
+
+		case imageQueryTimeoutMsg:
+			p.finishImageQuery()
+			continue
+
+		case uv.KittyGraphicsEvent, uv.PrimaryDeviceAttributesEvent, uv.CellSizeEvent,
+			uv.PixelSizeEvent, TerminalVersionMsg:
+			p.imageReply(msg)
+
+		case BatchMsg:
+			go p.execBatchMsg(msg)
+			continue
+
+		case sequenceMsg:
+			go p.execSequenceMsg(msg)
+			continue
+
+		case WindowSizeMsg:
+			p.renderer.resize(msg.Width, msg.Height)
+			p.imageResize(msg)
+
+		case windowSizeMsg:
+			go p.checkResize()
+
+		case requestCursorPosMsg:
+			p.executeQuery(ansi.RequestCursorPositionReport)
+
+		case RawMsg:
+			raw := fmt.Sprint(msg.Msg)
+			p.noteDA1Requests(raw)
+			p.execute(raw)
+
+		case printLineMessage:
+			p.keepWriteErr(p.renderer.insertAbove(msg.messageBody))
+
+		case clearScreenMsg:
+			p.renderer.clearScreen()
+
+		case ColorProfileMsg:
+			p.renderer.setColorProfile(msg.Profile)
 		}
+
+		var cmd Cmd
+		model, cmd = model.Update(msg) // run update
+
+		select {
+		case <-p.ctx.Done():
+			return model, nil
+		case cmds <- cmd: // process command (if any)
+		}
+
+		p.render(model) // render view
 	}
 }
 
@@ -1267,6 +1346,7 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 			mapNl := runtime.GOOS != "windows" && p.ttyInput == nil
 			r.setOptimizations(p.useHardTabs, p.useBackspace, mapNl)
 			r.onQuery = p.noteQuery
+			r.onHover = func() { go p.Send(hoverCheckMsg{}) }
 			p.renderer = r
 		}
 	}

@@ -64,8 +64,19 @@ type renderer interface {
 	// writeString writes a string to the renderer's output.
 	writeString(string) (int, error)
 
-	// onMouse handles a mouse event.
-	onMouse(MouseMsg) Cmd
+	// onMouse handles a mouse event. It returns the command of the view's
+	// OnMouse handler, and the messages for the layers under the mouse, see
+	// [View.Layers].
+	onMouse(MouseMsg) (Cmd, []Msg)
+
+	// layerHover returns a [LayerHoverMsg] when the layer under the mouse
+	// changed without a mouse event: the view on screen changed under it,
+	// or, when left is true, the mouse left the window.
+	layerHover(left bool) []Msg
+
+	// cursorPosition takes a cursor position report, and reports whether
+	// the renderer asked for it, rather than the program.
+	cursorPosition(CursorPositionMsg) bool
 
 	// reportsProgramResume reports whether the program is telling the
 	// terminal how to resume it. See [View.ProgramResume].
