@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -775,6 +776,75 @@ func TestTeaGoroutinePanic(t *testing.T) {
 	}
 }
 
+type panicRestartModel struct {
+	testModel
+	init Cmd
+}
+
+func (m *panicRestartModel) Init() Cmd { return m.init }
+
+type notifyPanic chan struct{}
+
+func (p notifyPanic) String() string {
+	close(p)
+	return "panic from previous run"
+}
+
+func TestTeaLatePanicAcrossRuns(t *testing.T) {
+	for _, waitForNextRun := range []bool{false, true} {
+		t.Run(fmt.Sprintf("waitForNextRun=%t", waitForNextRun), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			started, release := make(chan struct{}), make(chan struct{})
+			reported := make(notifyPanic)
+			m := &panicRestartModel{init: func() Msg {
+				close(started)
+				<-release
+				panic(reported)
+			}}
+			p := NewProgram(m, WithContext(ctx), WithInput(nil), WithOutput(io.Discard), WithoutRenderer(), WithoutSignals())
+			go func() {
+				select {
+				case <-started:
+					p.Quit()
+				case <-ctx.Done():
+				}
+			}()
+			if _, err := p.Run(); err != nil {
+				close(release)
+				t.Fatalf("first run: %v", err)
+			}
+
+			next := make(chan struct{})
+			m.init = func() Msg {
+				close(next)
+				return nil
+			}
+			go func() {
+				if waitForNextRun {
+					select {
+					case <-next:
+					case <-ctx.Done():
+					}
+				}
+				close(release)
+				select {
+				case <-reported:
+				case <-ctx.Done():
+				}
+				select {
+				case <-next:
+					p.Quit()
+				case <-ctx.Done():
+				}
+			}()
+			if _, err := p.Run(); err != nil {
+				t.Fatalf("second run: %v", err)
+			}
+		})
+	}
+}
+
 // flushPanicRenderer panics on every non-closing flush, simulating a renderer
 // crash inside the ticker goroutine started by startRenderer.
 type flushPanicRenderer struct {
@@ -1118,4 +1188,64 @@ func TestTeaRunReturnsPrintWriteError(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "broken pipe") {
 		t.Fatalf("expected the print's write error, got %v", err)
 	}
+}
+
+type rerunPingMsg struct{}
+
+type rerunModel struct{}
+
+func (m *rerunModel) Init() Cmd { return nil }
+
+func (m *rerunModel) Update(msg Msg) (Model, Cmd) {
+	if _, ok := msg.(rerunPingMsg); ok {
+		return m, Quit
+	}
+	return m, nil
+}
+
+func (m *rerunModel) View() View { return NewView("hello") }
+
+// TestTeaSendWhileRunningAgain checks that Send can be called from another
+// goroutine while the Program is started a second time. Run replaces the run
+// context, which Send reads, so the two must not race.
+func TestTeaSendWhileRunningAgain(t *testing.T) {
+	t.Parallel()
+
+	p := NewProgram(&rerunModel{}, WithInput(&bytes.Buffer{}), WithOutput(&bytes.Buffer{}))
+
+	run := func() {
+		t.Helper()
+		errc := make(chan error, 1)
+		go func() {
+			_, err := p.Run()
+			errc <- err
+		}()
+
+		stop := make(chan struct{})
+		defer close(stop)
+		go func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					p.Send(rerunPingMsg{})
+					// Let the program run on single-threaded targets (wasm).
+					runtime.Gosched()
+				}
+			}
+		}()
+
+		select {
+		case err := <-errc:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("Run did not return")
+		}
+	}
+
+	run()
+	run()
 }

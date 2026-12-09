@@ -567,6 +567,7 @@ type Program struct {
 	writeErrMu   sync.Mutex
 	finished     chan struct{}
 	runMu        sync.Mutex
+	ctxMu        sync.Mutex // guards ctx, which Run replaces while Send may read it
 	shutdownOnce sync.Once
 	started      atomic.Bool
 
@@ -801,6 +802,7 @@ func (p *Program) handleResize() chan struct{} {
 // program's message channel.
 func (p *Program) handleCommands(cmds chan Cmd) chan struct{} {
 	ch := make(chan struct{})
+	reportPanic := p.panicReporter()
 
 	go func() {
 		defer close(ch)
@@ -823,11 +825,7 @@ func (p *Program) handleCommands(cmds chan Cmd) chan struct{} {
 				go func() {
 					// Recover from panics.
 					if !p.disableCatchPanics {
-						defer func() {
-							if r := recover(); r != nil {
-								p.recoverFromPanic(r)
-							}
-						}()
+						defer recoverPanic(reportPanic)
 					}
 
 					msg := cmd() // this can be long.
@@ -843,6 +841,7 @@ func (p *Program) handleCommands(cmds chan Cmd) chan struct{} {
 // eventLoop is the central message loop. It receives and handles the default
 // Bubble Tea messages, update the model and triggers redraws.
 func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
+	reportPanic := p.panicReporter()
 	for {
 		select {
 		case <-p.ctx.Done():
@@ -959,11 +958,11 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 				p.imageReply(msg)
 
 			case BatchMsg:
-				go p.execBatchMsg(msg)
+				go p.execBatchMsg(msg, reportPanic)
 				continue
 
 			case sequenceMsg:
-				go p.execSequenceMsg(msg)
+				go p.execSequenceMsg(msg, reportPanic)
 				continue
 
 			case WindowSizeMsg:
@@ -1028,13 +1027,9 @@ func (p *Program) wakeRenderer() {
 	}
 }
 
-func (p *Program) execSequenceMsg(msg sequenceMsg) {
+func (p *Program) execSequenceMsg(msg sequenceMsg, reportPanic func(any, []byte)) {
 	if !p.disableCatchPanics {
-		defer func() {
-			if r := recover(); r != nil {
-				p.recoverFromGoPanic(r)
-			}
-		}()
+		defer recoverPanic(reportPanic)
 	}
 
 	// Execute commands one at a time, in order.
@@ -1045,22 +1040,18 @@ func (p *Program) execSequenceMsg(msg sequenceMsg) {
 		msg := cmd()
 		switch msg := msg.(type) {
 		case BatchMsg:
-			p.execBatchMsg(msg)
+			p.execBatchMsg(msg, reportPanic)
 		case sequenceMsg:
-			p.execSequenceMsg(msg)
+			p.execSequenceMsg(msg, reportPanic)
 		default:
 			p.Send(msg)
 		}
 	}
 }
 
-func (p *Program) execBatchMsg(msg BatchMsg) {
+func (p *Program) execBatchMsg(msg BatchMsg, reportPanic func(any, []byte)) {
 	if !p.disableCatchPanics {
-		defer func() {
-			if r := recover(); r != nil {
-				p.recoverFromGoPanic(r)
-			}
-		}()
+		defer recoverPanic(reportPanic)
 	}
 
 	// Execute commands one at a time.
@@ -1074,19 +1065,15 @@ func (p *Program) execBatchMsg(msg BatchMsg) {
 			defer wg.Done()
 
 			if !p.disableCatchPanics {
-				defer func() {
-					if r := recover(); r != nil {
-						p.recoverFromGoPanic(r)
-					}
-				}()
+				defer recoverPanic(reportPanic)
 			}
 
 			msg := cmd()
 			switch msg := msg.(type) {
 			case BatchMsg:
-				p.execBatchMsg(msg)
+				p.execBatchMsg(msg, reportPanic)
 			case sequenceMsg:
-				p.execSequenceMsg(msg)
+				p.execSequenceMsg(msg, reportPanic)
 			default:
 				p.Send(msg)
 			}
@@ -1162,7 +1149,9 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 	// [Program.Kill] issued before the program started, which works by
 	// cancelling the context created in NewProgram.
 	if p.ranOnce {
+		p.ctxMu.Lock()
 		p.ctx, p.cancel = context.WithCancel(p.externalCtx)
+		p.ctxMu.Unlock()
 		p.errs = make(chan error, 1)
 		p.shutdownOnce = sync.Once{}
 		p.writeErrMu.Lock()
@@ -1209,7 +1198,8 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 		defer func() {
 			if r := recover(); r != nil {
 				returnErr = fmt.Errorf("%w: %w", ErrProgramKilled, ErrProgramPanic)
-				p.recoverFromPanic(r)
+				p.shutdown(true)
+				logPanic(r, debug.Stack(), true)
 			}
 		}()
 	}
@@ -1384,8 +1374,12 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 // If the program has already been terminated this will be a no-op, so it's safe
 // to send messages after the program has exited.
 func (p *Program) Send(msg Msg) {
+	p.ctxMu.Lock()
+	ctx := p.ctx
+	p.ctxMu.Unlock()
+
 	select {
-	case <-p.ctx.Done():
+	case <-ctx.Done():
 	case p.msgs <- msg:
 	}
 }
@@ -1521,50 +1515,37 @@ func (p *Program) shutdown(kill bool) {
 	})
 }
 
-// recoverFromPanic recovers from a panic, prints the stack trace, and restores
-// the terminal to a usable state.
-func (p *Program) recoverFromPanic(r interface{}) {
-	select {
-	case p.errs <- ErrProgramPanic:
-	default:
-	}
-	p.shutdown(true) // Ok to call here, p.Run() cannot do it anymore.
-	// We use "\r\n" to ensure the output is formatted even when restoring the
-	// terminal does not work or when raw mode is still active.
-	rec := strings.ReplaceAll(fmt.Sprintf("%s", r), "\n", "\r\n")
-	fmt.Fprintf(os.Stderr, "Caught panic:\r\n\r\n%s\r\n\r\nRestoring terminal...\r\n\r\n", rec)
-	stack := strings.ReplaceAll(fmt.Sprintf("%s\n", debug.Stack()), "\n", "\r\n")
-	fmt.Fprint(os.Stderr, stack)
-	if v, err := strconv.ParseBool(os.Getenv("TEA_DEBUG")); err == nil && v {
-		f, err := os.Create(fmt.Sprintf("bubbletea-panic-%d.log", time.Now().Unix()))
-		if err == nil {
-			defer f.Close()        //nolint:errcheck
-			fmt.Fprintln(f, rec)   //nolint:errcheck
-			fmt.Fprintln(f)        //nolint:errcheck
-			fmt.Fprintln(f, stack) //nolint:errcheck
+// panicReporter captures the current run because command goroutines may outlive
+// it. Run handles shutdown after receiving the error or seeing cancellation.
+func (p *Program) panicReporter() func(any, []byte) {
+	ctx, cancel, errs := p.ctx, p.cancel, p.errs
+	return func(r any, trace []byte) {
+		active := ctx.Err() == nil
+		if active {
+			select {
+			case errs <- ErrProgramPanic:
+			default:
+			}
+			cancel()
 		}
+		logPanic(r, trace, active)
 	}
 }
 
-// recoverFromGoPanic recovers from a goroutine panic, prints a stack trace,
-// restores the terminal to a usable state, and signals the program to be killed.
-func (p *Program) recoverFromGoPanic(r interface{}) {
-	p.recoverFromGoPanicWithStack(r, debug.Stack())
+func recoverPanic(reportPanic func(any, []byte)) {
+	if r := recover(); r != nil {
+		reportPanic(r, debug.Stack())
+	}
 }
 
-// recoverFromGoPanicWithStack is [Program.recoverFromGoPanic] with the stack
-// captured at the panic site. The renderer ticker goroutine uses this because
-// it must not block in [Program.shutdown].
-func (p *Program) recoverFromGoPanicWithStack(r interface{}, trace []byte) {
-	select {
-	case p.errs <- ErrProgramPanic:
-	default:
-	}
-	p.shutdown(true)
+func logPanic(r any, trace []byte, restoring bool) {
 	// We use "\r\n" to ensure the output is formatted even when restoring the
 	// terminal does not work or when raw mode is still active.
 	rec := strings.ReplaceAll(fmt.Sprintf("%s", r), "\n", "\r\n")
-	fmt.Fprintf(os.Stderr, "Caught panic:\r\n\r\n%s\r\n\r\nRestoring terminal...\r\n\r\n", rec)
+	fmt.Fprintf(os.Stderr, "Caught panic:\r\n\r\n%s\r\n\r\n", rec)
+	if restoring {
+		fmt.Fprint(os.Stderr, "Restoring terminal...\r\n\r\n")
+	}
 	stack := strings.ReplaceAll(fmt.Sprintf("%s\n", trace), "\n", "\r\n")
 	fmt.Fprint(os.Stderr, stack)
 	if v, err := strconv.ParseBool(os.Getenv("TEA_DEBUG")); err == nil && v {
@@ -1743,15 +1724,15 @@ func (p *Program) startRenderer() {
 
 // flushFrame writes the queued output and the current frame, and reports
 // whether a frame was drawn. If the renderer panics, ok is false and the panic
-// is recovered so the terminal still gets restored. The recovery runs on
-// another goroutine: shutting down sends on rendererDone, which only the
-// renderer goroutine calling flushFrame receives.
+// is recovered so the terminal still gets restored. Report it asynchronously so
+// the renderer can receive the shutdown signal even if panic logging blocks.
 func (p *Program) flushFrame() (drew, ok bool) {
 	if !p.disableCatchPanics {
 		defer func() {
 			if r := recover(); r != nil {
 				ok = false
-				go p.recoverFromGoPanicWithStack(r, debug.Stack())
+				reportPanic := p.panicReporter()
+				go reportPanic(r, debug.Stack())
 			}
 		}()
 	}
