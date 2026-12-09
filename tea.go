@@ -1144,6 +1144,14 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 		}
 	}()
 
+	if !p.ranOnce {
+		// Close the channel created by NewProgram: a Wait that started
+		// before this Run is blocked on it, and it would never be closed
+		// once it is replaced below. Closing it lets such a Wait follow
+		// the new channel. On later runs the previous channel was already
+		// closed by that run's defer, so there is nothing to close here.
+		close(p.finished)
+	}
 	p.finished = make(chan struct{})
 	defer close(p.finished)
 
@@ -1421,8 +1429,26 @@ func (p *Program) Kill() {
 }
 
 // Wait waits/blocks until the underlying Program finished shutting down.
+//
+// A Wait that starts before Run follows the program into its run and
+// returns when that run finishes, instead of blocking forever on the
+// channel NewProgram created. If a new Run starts while Wait is waiting,
+// Wait keeps waiting for the new run. Once the program has finished, Wait
+// returns immediately.
 func (p *Program) Wait() {
-	<-p.finished
+	for {
+		p.runMu.Lock()
+		finished := p.finished
+		p.runMu.Unlock()
+		<-finished
+		p.runMu.Lock()
+		current := p.finished
+		p.runMu.Unlock()
+		if current == finished {
+			return
+		}
+		// A new Run started while we were waiting; keep waiting for it.
+	}
 }
 
 // execute writes the given sequence to the program output.
