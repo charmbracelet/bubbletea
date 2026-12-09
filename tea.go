@@ -907,9 +907,14 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 				switch msg.(type) {
 				case MouseClickMsg, MouseReleaseMsg, MouseWheelMsg, MouseMotionMsg:
 					// Only send mouse messages to the renderer if they are an
-					// actual mouse event.
+					// actual mouse event. Run the returned Cmd like any
+					// other, off the event loop.
 					if cmd := p.renderer.onMouse(msg); cmd != nil {
-						go p.Send(cmd())
+						select {
+						case <-p.ctx.Done():
+							return model, nil
+						case cmds <- cmd:
+						}
 					}
 				}
 
