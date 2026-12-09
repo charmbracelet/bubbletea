@@ -13,14 +13,14 @@ import (
 )
 
 func (p *Program) suspend() {
-	if err := p.releaseTerminal(true); err != nil {
+	if err := p.handOffTerminal(true); err != nil {
 		// If we can't release input, abort.
 		return
 	}
 
 	suspendProcess()
 
-	_ = p.RestoreTerminal()
+	_ = p.takeBackTerminal()
 	go p.Send(ResumeMsg{})
 }
 

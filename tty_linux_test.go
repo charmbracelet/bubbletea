@@ -5,10 +5,15 @@ package tea
 
 import (
 	"bytes"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/charmbracelet/x/term"
+	"golang.org/x/sys/unix"
 )
 
 type readyMsg struct{}
@@ -87,5 +92,96 @@ func TestReleaseRestoreTerminalClosesCancelReader(t *testing.T) {
 	if after > before {
 		t.Fatalf("epoll file descriptors grew by %d over %d release/restore cycles (before=%d, after=%d)",
 			after-before, cycles, before, after)
+	}
+}
+
+// openPty opens a pseudo-terminal and returns its terminal end. What is
+// written to the terminal is read and dropped, so that writes don't block.
+func openPty(t *testing.T) *os.File {
+	t.Helper()
+	ptm, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
+	if err != nil {
+		t.Skipf("cannot open a pseudo-terminal: %v", err)
+	}
+	t.Cleanup(func() { _ = ptm.Close() })
+
+	// Use the descriptor through SyscallConn rather than Fd, which would put
+	// it in blocking mode, and Close could no longer stop the read below.
+	rc, err := ptm.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if cerr := rc.Control(func(fd uintptr) {
+		if err = unix.IoctlSetPointerInt(int(fd), unix.TIOCSPTLCK, 0); err == nil {
+			n, err = unix.IoctlGetInt(int(fd), unix.TIOCGPTN)
+		}
+	}); cerr != nil {
+		t.Fatal(cerr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pts, err := os.OpenFile(fmt.Sprintf("/dev/pts/%d", n), os.O_RDWR|unix.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pts.Close() })
+	go func() { _, _ = io.Copy(io.Discard, ptm) }()
+	return pts
+}
+
+// isCanonical reports whether the terminal f is in canonical (cooked) mode.
+func isCanonical(t *testing.T, f *os.File) bool {
+	t.Helper()
+	termios, err := unix.IoctlGetTermios(int(f.Fd()), unix.TCGETS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return termios.Lflag&unix.ICANON != 0
+}
+
+// rawModeExecCommand is an ExecCommand that, like an editor, puts the
+// terminal in raw mode while it runs and restores it when it ends.
+type rawModeExecCommand struct {
+	*blockingExecCommand
+	tty *os.File
+}
+
+func (c rawModeExecCommand) Run() error {
+	state, err := term.MakeRaw(c.tty.Fd())
+	if err != nil {
+		return err //nolint:wrapcheck
+	}
+	defer term.Restore(c.tty.Fd(), state) //nolint:errcheck
+	return c.blockingExecCommand.Run()
+}
+
+// TestKillDuringExecOnTerminal is a regression test for #1923 on a real
+// terminal. A program killed while an Exec command runs must leave the
+// command's terminal modes alone, and must not take the terminal back after
+// the command: the terminal ends in the mode it started in.
+func TestKillDuringExecOnTerminal(t *testing.T) {
+	t.Parallel()
+	pts := openPty(t)
+	if !isCanonical(t, pts) {
+		t.Fatal("expected a new terminal to be in canonical mode")
+	}
+
+	c := newBlockingExecCommand()
+	m := initCmdModel{cmd: Exec(rawModeExecCommand{c, pts}, nil)}
+	p, result := startExecProgram(t, c, m, WithInput(pts), WithOutput(pts))
+
+	waitForExec(t, c)
+	p.Kill()
+	if isCanonical(t, pts) {
+		t.Error("Kill changed the modes of the terminal the command is using")
+	}
+	c.end()
+	runUntilKilled(t, result)
+
+	if !isCanonical(t, pts) {
+		t.Error("the program left the terminal in raw mode")
 	}
 }
