@@ -1082,14 +1082,33 @@ func (s *cursedRenderer) insertAbove(str string) error {
 	// which must not take the lines with it.
 	if redraw && !s.view.AltScreen {
 		// The lines go out in the same update as the frame drawn below them.
-		_, _ = s.scr.WriteString(sb.String())
+		// TerminalRenderer.WriteString appends raw bytes, so convert their colors
+		// first; the screen's conversion applies only to styled cells it renders.
+		var converted bytes.Buffer
+		dst := io.Writer(&converted)
+		if s.profile > colorprofile.NoTTY {
+			dst = &colorprofile.Writer{Forward: &converted, Profile: s.profile}
+		}
+		if _, err := io.WriteString(dst, sb.String()); err != nil {
+			return fmt.Errorf("bubbletea: error converting insert above colors: %w", err)
+		}
+		_, _ = s.scr.WriteString(converted.String())
 		if _, err := s.flushLocked(false); err != nil {
 			return fmt.Errorf("bubbletea: error flushing after insert above: %w", err)
 		}
 		return nil
 	}
 
-	_, err := io.WriteString(s.w, sb.String())
+	// Lines written straight to the output bypass the screen, so downsample
+	// them here as the frame renderer does for the view. Non-color sequences
+	// pass through unchanged. At NoTTY and below there is nothing to
+	// downsample: keep writing the sequences, as before, so output captured
+	// through a pipe is unchanged.
+	dst := s.w
+	if s.profile > colorprofile.NoTTY {
+		dst = &colorprofile.Writer{Forward: s.w, Profile: s.profile}
+	}
+	_, err := io.WriteString(dst, sb.String())
 	if err != nil {
 		return fmt.Errorf("bubbletea: error writing insert above to the writer: %w", err)
 	}
