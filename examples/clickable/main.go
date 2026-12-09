@@ -3,20 +3,11 @@ package main
 import (
 	"fmt"
 	"os"
+	"slices"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/segmentio/ksuid"
 )
-
-// LayerHitMsg is a message that is sent to the program when a layer is hit by
-// a mouse event. This is used to determine which layer in a compostable view
-// was hit by the mouse event. The layer is identified by its ID, which is a
-// string that is unique to the layer.
-type LayerHitMsg struct {
-	ID    string
-	Mouse tea.MouseMsg
-}
 
 const maxDialogs = 999
 
@@ -62,17 +53,14 @@ type model struct {
 	specialWordStyle lipgloss.Style
 	width, height    int
 	dialogs          []dialog
-	mouseDown        bool
-	pressID          string
-	dragID           string
-	dragOffsetX      int
-	dragOffsetY      int
+	spawned          int    // the number of dialogs spawned so far
+	hovered          string // the ID of the layer under the mouse
+	dragID           string // the ID of the dialog being dragged
+	grabX, grabY     int    // where the dragged dialog was grabbed
 }
 
 func (m model) Init() tea.Cmd {
-	return tea.Batch(
-		tea.RequestBackgroundColor,
-	)
+	return tea.RequestBackgroundColor
 }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -93,132 +81,60 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 
-	case LayerHitMsg:
-		mouse := msg.Mouse.Mouse()
+	// The mouse moved onto another layer, or off them all.
+	case tea.LayerHoverMsg:
+		m.hovered = msg.ID
 
-		switch msg.Mouse.(type) {
-		case tea.MouseClickMsg:
-			if mouse.Button != tea.MouseLeft {
-				break
-			}
-
-			// Initial press
-			if !m.mouseDown {
-				m.mouseDown = true
-				m.pressID = msg.ID
-
-				// Did we press on a dialog box?
-				for i, d := range m.dialogs {
-					if d.id != msg.ID {
-						continue
-					}
-
-					// Init drag
-					m.dragID = msg.ID
-					m.dragOffsetX = mouse.X - d.x
-					m.dragOffsetY = mouse.Y - d.y
-
-					if len(m.dialogs) < 2 {
-						break
-					}
-
-					// Move the one we're going to drag to the end of the slice
-					// so that it gets the highest z-index when we do
-					// compositing later. There are, of course, lots of other
-					// ways you could manage the z-index, too.
-					m.dialogs = m.removeDialog(i)
-					m.dialogs = append(m.dialogs, d)
-					break
-				}
-
-				break
-			}
-
-		// MouseMotion events are send when the mouse has moved and a mouse
-		// button is not pressed.
-		case tea.MouseMotionMsg:
-			// Dragging
-			if m.mouseDown && m.dragID != "" {
-				// Find the dialog box we're dragging
-				for i := range m.dialogs {
-					d := &m.dialogs[i]
-					if d.id != m.dragID {
-						continue
-					}
-
-					// Move the dialog box with the cursor
-					if m.dragID == d.id {
-						d.x = clamp(mouse.X-(m.dragOffsetX), 0, m.width-lipgloss.Width(d.windowView()))
-						d.y = clamp(mouse.Y-(m.dragOffsetY), 0, m.height-lipgloss.Height(d.windowView()))
-					}
-
-					break
-				}
-			}
-
-			// Are we hoving over a dialog box?
-			for i := range m.dialogs {
-
-				d := &m.dialogs[i]
-				d.hovering = false
-				d.hoveringButton = false
-
-				if d.id == msg.ID {
-					d.hovering = true
-					continue
-				}
-				if d.buttonID == msg.ID {
-					d.hovering = true
-					d.hoveringButton = true
-					continue
-				}
-			}
-
-		case tea.MouseReleaseMsg:
-
-			// Make sure we're releasing on something with an ID. A successful
-			// click is a press and release.
-			if m.pressID == "" {
-				break
-			}
-
-			// Did we click a button?
-			for i, d := range m.dialogs {
-				if msg.ID == d.buttonID && m.pressID == d.buttonID {
-					// "Close" the window
-					m.dialogs = m.removeDialog(i)
-					break
-				}
-			}
-
-			// Clicking the background spawns a new dialog
-			if msg.ID == "bg" && m.pressID == "bg" {
-				if len(m.dialogs) < maxDialogs {
-					m.dialogs = append(m.dialogs, m.newDialog(mouse.X, mouse.Y))
-				}
-			}
-
-			m.mouseDown = false
-			m.dragID = ""
-			m.pressID = ""
+	// Pressing on a dialog grabs it, and brings it to the top.
+	case tea.LayerPressMsg:
+		if i := m.dialogIndex(msg.ID); i >= 0 && msg.Mouse.Button == tea.MouseLeft {
+			m.dragID = msg.ID
+			m.grabX, m.grabY = msg.X, msg.Y
+			d := m.dialogs[i]
+			m.dialogs = append(slices.Delete(m.dialogs, i, i+1), d)
 		}
+
+	// The grabbed dialog follows the mouse until the button comes up.
+	case tea.MouseMotionMsg:
+		if i := m.dialogIndex(m.dragID); i >= 0 {
+			d := &m.dialogs[i]
+			w, h := lipgloss.Size(d.windowView(m.specialWordStyle, false))
+			mouse := msg.Mouse()
+			d.x = clamp(mouse.X-m.grabX, 0, m.width-w)
+			d.y = clamp(mouse.Y-m.grabY, 0, m.height-h)
+		}
+
+	case tea.MouseReleaseMsg:
+		m.dragID = ""
+
+	// Clicking the background spawns a dialog, and clicking the button of a
+	// dialog closes it.
+	case tea.LayerClickMsg:
+		if msg.Mouse.Button != tea.MouseLeft {
+			break
+		}
+		if msg.ID == "bg" && len(m.dialogs) < maxDialogs {
+			m.dialogs = append(m.dialogs, m.newDialog(msg.Mouse.X, msg.Mouse.Y))
+		}
+		m.dialogs = slices.DeleteFunc(m.dialogs, func(d dialog) bool {
+			return d.buttonID == msg.ID
+		})
 	}
 
 	return m, nil
 }
 
 func (m model) View() tea.View {
-	var v tea.View
 	var body string
 
 	n := len(m.dialogs)
 	if n > 0 {
 		body += "Drag to move. "
 	}
-	if n == 0 && n < maxDialogs {
+	if n == 0 {
 		body += "Click to spawn."
-	} else if n >= 1 && n < maxDialogs {
-		body += fmt.Sprintf("Click to spawn up to %d more.", maxDialogs-len(m.dialogs))
+	} else if n < maxDialogs {
+		body += fmt.Sprintf("Click to spawn up to %d more.", maxDialogs-n)
 	}
 	body += "\n\nPress q to quit."
 
@@ -231,96 +147,76 @@ func (m model) View() tea.View {
 		bgWhitespace...,
 	)
 
-	root := lipgloss.NewLayer(bg).ID("bg")
+	// The background is a layer with an ID too, so that clicks on it can be
+	// told from clicks on the dialogs. Each dialog is above the ones before
+	// it, and its button above it.
+	var v tea.View
+	v.Layers = []*lipgloss.Layer{lipgloss.NewLayer(bg).ID("bg")}
 	for i, d := range m.dialogs {
-		root.AddLayers(d.view().Z(i + 1))
+		v.Layers = append(v.Layers, d.view(m.specialWordStyle, m.hovered, 2*i+1))
 	}
-
-	comp := lipgloss.NewCompositor(root)
-
 	v.MouseMode = tea.MouseModeAllMotion
 	v.AltScreen = true
-	v.OnMouse = func(msg tea.MouseMsg) tea.Cmd {
-		return func() tea.Msg {
-			mouse := msg.Mouse()
-			x, y := mouse.X, mouse.Y
-			if id := comp.Hit(x, y).ID(); id != "" {
-				return LayerHitMsg{
-					ID:    id,
-					Mouse: msg,
-				}
-			}
-			return nil
-		}
-	}
-	v.SetContent(comp.Render())
 
 	return v
 }
 
-func (m *model) newDialog(x, y int) (d dialog) {
-	d.specialWordStyle = &m.specialWordStyle
-	dummyView := d.windowView()
-	w := lipgloss.Width(dummyView)
-	h := lipgloss.Height(dummyView)
+func (m *model) newDialog(x, y int) dialog {
+	m.spawned++
+	d := dialog{
+		id:       fmt.Sprintf("dialog-%d", m.spawned),
+		buttonID: fmt.Sprintf("button-%d", m.spawned),
+		text:     nextRandomWord(),
+	}
+	w, h := lipgloss.Size(d.windowView(m.specialWordStyle, false))
 	d.x = clamp(x-w/2, 0, m.width-w)
 	d.y = clamp(y-h/2, 0, m.height-h)
-	d.text = nextRandomWord()
-	d.id = ksuid.New().String()
-	d.buttonID = ksuid.New().String()
 	return d
 }
 
-func (m model) removeDialog(index int) []dialog {
-	d := m.dialogs
-
-	if len(d) <= index {
-		return m.dialogs
-	}
-
-	copy(d[index:], d[index+1:]) // shift
-	d[len(d)-1] = dialog{}       // nullify
-	return d[:len(d)-1]          // truncate
+// dialogIndex returns the index of the dialog with the given ID, or -1 if
+// there's none.
+func (m model) dialogIndex(id string) int {
+	return slices.IndexFunc(m.dialogs, func(d dialog) bool {
+		return d.id == id
+	})
 }
 
 // Dialog Windows
 
 type dialog struct {
-	specialWordStyle *lipgloss.Style
-	id               string
-	buttonID         string
-	x, y             int
-	text             string
-	hovering         bool
-	hoveringButton   bool
+	id       string
+	buttonID string
+	x, y     int
+	text     string
 }
 
-func (d dialog) buttonView() string {
+func (d dialog) buttonView(hovered bool) string {
 	const label = "Run Away"
 
-	if d.hoveringButton {
+	if hovered {
 		return hoveredButtonStyle.Render(label)
 	}
 	return buttonStyle.Render(label)
 }
 
-func (d dialog) windowView() string {
-	var style lipgloss.Style
-	if d.hovering {
+func (d dialog) windowView(specialWordStyle lipgloss.Style, hovered bool) string {
+	style := dialogStyle
+	if hovered {
 		style = hoveredDialogStyle
-	} else {
-		style = dialogStyle
 	}
 
-	s := d.specialWordStyle.Render(d.text) + dialogWordStyle.Render(" draws near. Command?")
+	s := specialWordStyle.Render(d.text) + dialogWordStyle.Render(" draws near. Command?")
 	return style.Render(s)
 }
 
-func (d dialog) view() *lipgloss.Layer {
+// view returns the dialog as a layer at the given Z, with its button above
+// it. hovered is the ID of the layer under the mouse.
+func (d dialog) view(specialWordStyle lipgloss.Style, hovered string, z int) *lipgloss.Layer {
 	const hGap, vGap = 3, 1
 
-	window := d.windowView()
-	button := d.buttonView()
+	window := d.windowView(specialWordStyle, hovered == d.id || hovered == d.buttonID)
+	button := d.buttonView(hovered == d.buttonID)
 
 	buttonX := lipgloss.Width(window) - lipgloss.Width(button) - 1 - hGap
 	buttonY := lipgloss.Height(window) - lipgloss.Height(button) - 1 - vGap
@@ -328,20 +224,20 @@ func (d dialog) view() *lipgloss.Layer {
 	buttonLayer := lipgloss.NewLayer(button).
 		ID(d.buttonID).
 		X(buttonX).
-		Y(buttonY)
+		Y(buttonY).
+		Z(z + 1)
 
 	return lipgloss.NewLayer(window).
 		ID(d.id).
 		X(d.x).
 		Y(d.y).
+		Z(z).
 		AddLayers(buttonLayer)
 }
 
 // Main
 
 func main() {
-	ksuid.SetRand(ksuid.FastRander)
-
 	path := os.Getenv("TEA_LOGFILE")
 	if path != "" {
 		f, err := tea.LogToFile(path, "layers")

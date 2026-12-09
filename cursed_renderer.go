@@ -55,6 +55,29 @@ type cursedRenderer struct {
 	kittyHi  uint8          // the high byte of the last Kitty image ID, see [cursedRenderer.nextKittyID]
 	kittyLo  uint8          // the low byte of the last Kitty image ID
 	spareRow bool           // the frame has a blank row below the view, see [cursedRenderer.sixelSpareRow]
+
+	// The mouse over the layers of the frame on screen, see [View.Layers]:
+	// where it last was, the layer reported under it, and the layer a button
+	// was last pressed on, with the button. onHover is called when the layer
+	// under it changes without the mouse moving, see
+	// [cursedRenderer.noticeHover].
+	mouse      Mouse
+	mouseKnown bool
+	hover      string
+	press      string
+	pressed    MouseButton
+	onHover    func()
+
+	// Where an inline frame is: the screen row of its first row on screen,
+	// if known, and the number of rows of the view above the screen. cpr is
+	// the cursor position report asked for to find the row and not answered
+	// yet, and askAfter the time to ask from, see
+	// [cursedRenderer.queryFrameRow].
+	row      int
+	rowKnown bool
+	skip     int
+	cpr      *cprQuery
+	askAfter time.Time
 }
 
 var _ renderer = &cursedRenderer{}
@@ -128,6 +151,7 @@ func (s *cursedRenderer) start() {
 	// Mark that we're starting. This is used to restore some state when
 	// starting the renderer again after it was stopped.
 	s.starting = true
+	s.forgetFrameRow()
 
 	// close disables Unicode mode; restore it for negotiated grapheme widths.
 	if s.cellbuf.Method == ansi.GraphemeWidth {
@@ -319,6 +343,9 @@ func (s *cursedRenderer) close() (err error) {
 	reset(s)
 	s.scr.SetPosition(x, y)
 
+	// The mouse can go anywhere while another process has the terminal.
+	s.mouseKnown = false
+
 	return nil
 }
 
@@ -400,8 +427,9 @@ func (s *cursedRenderer) flushLocked(closing bool) (bool, error) {
 	held := frameArea
 	held.Max.Y = min(held.Max.Y, s.height)
 	if !s.starting && !closing && !s.pendingErase && !s.imgDirty && s.lastView != nil && viewEquals(s.lastView, &view) && held == s.cellbuf.Bounds() {
-		// No changes, nothing to do.
-		return false, nil
+		// No changes, nothing to draw, but where an inline frame is may
+		// still be to find out.
+		return false, s.askFrameRow()
 	}
 
 	// Whether the text renderer clears the screen, taking images drawn over
@@ -491,10 +519,15 @@ func (s *cursedRenderer) flushLocked(closing bool) (bool, error) {
 	}
 	goneImages := s.layoutImages(view.Images, top)
 
+	// An inline frame that grows past the bottom of the screen scrolls it.
+	s.skip = top
+	s.moveFrame(0, s.height-s.cellbuf.Height())
+
 	// Alt screen mode.
 	shouldUpdateAltScreen := (s.lastView == nil && view.AltScreen) || (s.lastView != nil && s.lastView.AltScreen != view.AltScreen)
 	deletes := s.drawImageCells(goneImages, shouldUpdateAltScreen)
 	if shouldUpdateAltScreen {
+		s.forgetFrameRow()
 		// We want to enter/exit altscreen mode but defer writing the actual
 		// sequences until we flush the rest of the updates. This is because we
 		// control the cursor visibility and we need to ensure that happens
@@ -794,6 +827,10 @@ func (s *cursedRenderer) flushLocked(closing bool) (bool, error) {
 	}
 	buf.Write(afterSync)
 
+	if !closing {
+		s.queryFrameRow(&buf, &view)
+	}
+
 	// Reset internal screen renderer buffer.
 	s.buf.Reset()
 
@@ -809,6 +846,7 @@ func (s *cursedRenderer) flushLocked(closing bool) (bool, error) {
 
 	s.lastView = &view
 	s.imgDirty = false
+	s.noticeHover()
 
 	return true, nil
 }
@@ -830,8 +868,18 @@ func (s *cursedRenderer) render(v View) {
 			v.Images[i].Clip = &c
 		}
 	}
+	if len(v.Layers) > 0 {
+		v.Content, v.layers = composeLayers(v.Content, v.Layers, s.cellbuf.Method)
+	}
 	s.view = v
 	s.viewStale = false
+
+	// A view that looks like the one on screen isn't drawn, but it's the one
+	// the mouse is on now.
+	if lv := s.lastView; lv != nil && (lv.layers != nil || v.layers != nil) && viewEquals(lv, &v) {
+		lv.layers = v.layers
+		s.noticeHover()
+	}
 }
 
 // reset implements renderer.
@@ -880,6 +928,7 @@ func (s *cursedRenderer) resize(w, h int) {
 	s.scr.Resize(s.width, s.height)
 	s.pendingErase = true
 	s.viewStale = true
+	s.forgetFrameRow()
 	s.mu.Unlock()
 }
 
@@ -891,6 +940,7 @@ func (s *cursedRenderer) clearScreen() {
 	s.scr.MoveTo(0, 0)
 	s.scr.Erase()
 	s.pendingErase = true
+	s.forgetFrameRow()
 	s.mu.Unlock()
 }
 
@@ -904,6 +954,7 @@ func (s *cursedRenderer) clearView() {
 	s.view.Content = ""
 	s.view.Cursor = nil
 	s.view.Images = nil
+	s.view.layers = nil
 	s.mu.Unlock()
 }
 
@@ -1067,6 +1118,10 @@ func (s *cursedRenderer) insertAbove(str string) error {
 		s.pendingErase = true
 	}
 
+	// The lines push the frame down, as far as the bottom of the screen.
+	s.moveFrame(offset, s.height-h)
+	s.noticeHover()
+
 	// Scrolling and inserting lines may move images drawn over the text
 	// differently than the text, so the next frame draws everything again.
 	if s.hasImagesOver() {
@@ -1094,20 +1149,6 @@ func (s *cursedRenderer) insertAbove(str string) error {
 		return fmt.Errorf("bubbletea: error writing insert above to the writer: %w", err)
 	}
 
-	return nil
-}
-
-// onMouse implements renderer.
-func (s *cursedRenderer) onMouse(m MouseMsg) Cmd {
-	var onMouse func(MouseMsg) Cmd
-	s.mu.Lock()
-	if s.lastView != nil {
-		onMouse = s.lastView.OnMouse
-	}
-	s.mu.Unlock()
-	if onMouse != nil {
-		return onMouse(m)
-	}
 	return nil
 }
 

@@ -300,6 +300,53 @@ See the [image example][image] and the [docs][image-docs] for more.
 [image]: https://github.com/charmbracelet/bubbletea/tree/main/examples/image
 [image-docs]: https://pkg.go.dev/charm.land/bubbletea/v2#Image
 
+## Clickable Layers
+
+Parts of a view can take clicks. Put them in `View.Layers` as [Lip
+Gloss][lipgloss] layers and give each one an ID. Bubble Tea then tells you
+which one the mouse is on:
+
+```go
+func (m model) View() tea.View {
+    v := tea.NewView("Save changes?")
+    v.Layers = []*lipgloss.Layer{
+        lipgloss.NewLayer(button.Render("Yes")).ID("yes").Y(2),
+        lipgloss.NewLayer(button.Render("No")).ID("no").X(8).Y(2),
+    }
+    v.MouseMode = tea.MouseModeAllMotion
+    return v
+}
+
+func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+    switch msg := msg.(type) {
+    case tea.LayerClickMsg: // pressed and released on the same layer
+        if msg.ID == "yes" {
+            return m, save
+        }
+        return m, tea.Quit
+    case tea.LayerHoverMsg: // the mouse moved onto a layer, or off them all
+        m.hovered = msg.ID
+    }
+    return m, nil
+}
+```
+
+Each message carries the layer's ID, where the mouse is inside the layer (`X`
+and `Y`), and the mouse event. `tea.LayerPressMsg` comes as soon as a button
+goes down, which is handy for dragging. When layers overlap, the topmost layer
+with an ID gets the message. Plain mouse messages still arrive as before, and
+each one is followed by the layer messages it caused.
+
+Bubble Tea doesn't turn the mouse on for you, because that stops the terminal
+from selecting text. Use `tea.MouseModeCellMotion` for clicks, or
+`tea.MouseModeAllMotion` for clicks and hover. Clicks work both in the alt
+screen and inline. Inline, Bubble Tea asks the terminal where the view is.
+
+See the [buttons example][buttons] and the [docs][layer-docs] for more.
+
+[buttons]: https://github.com/charmbracelet/bubbletea/tree/main/examples/buttons
+[layer-docs]: https://pkg.go.dev/charm.land/bubbletea/v2#View
+
 ## Debugging
 
 ### Debugging with Delve

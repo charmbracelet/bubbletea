@@ -54,9 +54,15 @@ func (n nilRenderer) setSyncdUpdates(bool) {}
 func (n nilRenderer) setWidthMethod(ansi.Method) {}
 
 // onMouse implements the Renderer interface.
-func (n nilRenderer) onMouse(MouseMsg) Cmd {
-	return nil
+func (n nilRenderer) onMouse(MouseMsg) (Cmd, []Msg) {
+	return nil, nil
 }
+
+// layerHover implements the Renderer interface.
+func (nilRenderer) layerHover(bool) []Msg { return nil }
+
+// cursorPosition implements the Renderer interface.
+func (nilRenderer) cursorPosition(CursorPositionMsg) bool { return false }
 
 // reportsProgramResume implements the Renderer interface.
 func (nilRenderer) reportsProgramResume() bool { return false }
