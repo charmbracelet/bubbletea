@@ -975,6 +975,43 @@ func TestImagesKeepBackground(t *testing.T) {
 	}
 }
 
+// The hyperlink of the text under an image stays on its cells, so the image
+// can be clicked like the text in terminals that keep links under pictures.
+func TestImagesKeepLink(t *testing.T) {
+	t.Parallel()
+	pic := testPicture(4, 8)
+	link := uv.Link{URL: "https://example.com"}
+	view := func(images ...Image) View {
+		row := ansi.SetHyperlink(link.URL) + "    " + ansi.ResetHyperlink()
+		v := NewView(row + "\n" + row)
+		v.Images = images
+		return v
+	}
+	img := Image{Image: pic, X: 1, Width: 2, Height: 2}
+	for _, protocol := range []ImageProtocol{ImageProtocolHalfBlocks, ImageProtocolKitty, ImageProtocolSixel, ImageProtocolITerm2} {
+		t.Run(protocol.String(), func(t *testing.T) {
+			t.Parallel()
+			it := newImageTest(t, protocol, 10, 3)
+			it.frame("draw", view(img))
+			for y := range 2 {
+				for x := 1; x < 3; x++ {
+					if c := it.r.cellbuf.CellAt(x, y); c.Link != link {
+						t.Errorf("cell %d,%d has link %q, want %q", x, y, c.Link.URL, link.URL)
+					}
+				}
+			}
+			if protocol == ImageProtocolSixel || protocol == ImageProtocolITerm2 {
+				// Clearing the cells before drawing again keeps the link.
+				v := view(img)
+				v.Images[0].X = 2
+				s := it.frame("move", v)
+				mustContain(t, "move", s, ansi.SetHyperlink(link.URL))
+				mustNotContain(t, "move", s, ansi.EraseCharacter(2))
+			}
+		})
+	}
+}
+
 // A Key recognizes a picture instead of its value.
 func TestImagesKey(t *testing.T) {
 	t.Parallel()
