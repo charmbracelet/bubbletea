@@ -63,6 +63,10 @@ type picture struct {
 	id int
 	fg ansi.IndexedColor
 
+	// placeholders are the Unicode placeholders of the cells of the box, row
+	// by row, made when the picture is uploaded.
+	placeholders []string
+
 	// seqs are the Sixel and iTerm2 sequences of the images showing the
 	// picture, so images showing the same part over the same backgrounds
 	// share one.
@@ -273,17 +277,15 @@ func (s *cursedRenderer) drawImageCells(gone []*screenImage, switchScreen bool) 
 			if e.id == 0 {
 				e.id, e.fg = s.nextKittyID()
 				_, _ = s.scr.WriteString(kittyUpload(e.canvasFor(e.cellW, e.cellH), e.id, e.cols, e.rows, s.kittyWrap))
+				e.placeholders = kittyPlaceholders(e.id, e.cols, e.rows)
 			}
 			for y := e.vis.Min.Y; y < e.vis.Max.Y; y++ {
 				for x := e.vis.Min.X; x < e.vis.Max.X; x++ {
 					row, col := y-e.vis.Min.Y+e.off.Y, x-e.vis.Min.X+e.off.X
 					s.cellbuf.SetCell(x, y, &uv.Cell{
-						Content: string([]rune{
-							kitty.Placeholder,
-							kitty.Diacritic(row), kitty.Diacritic(col), kitty.Diacritic(e.id >> 24),
-						}),
-						Width: 1,
-						Style: uv.Style{Fg: e.fg, Bg: s.cellBg(x, y)},
+						Content: e.placeholders[row*e.cols+col],
+						Width:   1,
+						Style:   uv.Style{Fg: e.fg, Bg: s.cellBg(x, y)},
 					})
 				}
 			}
@@ -690,6 +692,29 @@ func kittyUpload(canvas *image.NRGBA, id, cols, rows int, wrap func(string) stri
 		ChunkFormatter:   wrap,
 	})
 	return buf.String()
+}
+
+// kittyPlaceholders returns the Unicode placeholders of the cells of a
+// cols×rows box of the Kitty image id, row by row. They share one string.
+func kittyPlaceholders(id, cols, rows int) []string {
+	var b strings.Builder
+	ends := make([]int, 0, cols*rows)
+	for row := range rows {
+		for col := range cols {
+			b.WriteRune(kitty.Placeholder)
+			b.WriteRune(kitty.Diacritic(row))
+			b.WriteRune(kitty.Diacritic(col))
+			b.WriteRune(kitty.Diacritic(id >> 24))
+			ends = append(ends, b.Len())
+		}
+	}
+	all := b.String()
+	cells := make([]string, len(ends))
+	start := 0
+	for i, end := range ends {
+		cells[i], start = all[start:end], end
+	}
+	return cells
 }
 
 // kittyDelete returns the sequence deleting a Kitty image.
