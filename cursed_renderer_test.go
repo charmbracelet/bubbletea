@@ -758,3 +758,141 @@ func TestCursedRenderer_insertAboveNoRoom(t *testing.T) {
 		t.Fatalf("expected the line to be inserted above the frame, got %q", got)
 	}
 }
+
+// Reproduces: https://github.com/charmbracelet/bubbletea/issues/1777
+func TestCursedRenderer_graphemeWidthTraditionalChineseAndHindi(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+	r := newCursedRenderer(&out, []string{"TERM=xterm-256color"}, 8, 2)
+	r.start()
+
+	// Before mode 2027 is negotiated, "हिन्दी भाषा" measures 10 cells under
+	// WcWidth and is truncated to "हिन्दी भा" on an 8-column screen. Under
+	// GraphemeWidth it measures 5 cells and fits whole alongside "繁體中文" (8).
+	v := NewView("繁體中文\nहिन्दी भाषा")
+	v.AltScreen = true
+	r.render(v)
+	if _, err := r.flush(false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Negotiating Unicode core mode (2027) must mark the renderer dirty so an
+	// unchanged view is re-drawn with grapheme widths and enables mode 2027,
+	// and must configure the underlying TerminalRenderer for grapheme width so
+	// Traditional Chinese and Hindi lines are not wrapped in ResetModeAutoWrap.
+	out.Reset()
+	r.setWidthMethod(ansi.GraphemeWidth)
+	if !r.changed() {
+		t.Fatal("expected renderer to report changed after switching width method")
+	}
+	r.render(v)
+	drawn, err := r.flush(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !drawn {
+		t.Fatal("expected flush to redraw after switching to GraphemeWidth")
+	}
+	got := out.String()
+	if !strings.Contains(got, ansi.SetModeUnicodeCore) {
+		t.Fatalf("expected SetModeUnicodeCore in %q", got)
+	}
+	if !strings.Contains(got, "हिन्दी भाषा") {
+		t.Fatalf("expected full Hindi text after switching to GraphemeWidth, got %q", got)
+	}
+	if strings.Contains(got, ansi.ResetModeAutoWrap) {
+		t.Fatalf("expected TerminalRenderer in grapheme mode not to emit ResetModeAutoWrap, got %q", got)
+	}
+
+	// Changing the view and resuming after close/start must keep the
+	// TerminalRenderer in grapheme-width mode.
+	out.Reset()
+	v2 := NewView("繁體中文\nनमस्ते")
+	v2.AltScreen = true
+	r.render(v2)
+	if _, err := r.flush(false); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), ansi.ResetModeAutoWrap) {
+		t.Fatalf("expected updated Traditional Chinese and Hindi view not to emit ResetModeAutoWrap, got %q", out.String())
+	}
+
+	if err := r.close(); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	r.start()
+	v3 := NewView("繁體中文\nहिन्दी!")
+	v3.AltScreen = true
+	r.render(v3)
+	if _, err := r.flush(false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), ansi.SetModeUnicodeCore) {
+		t.Fatalf("expected resumed renderer to restore SetModeUnicodeCore, got %q", out.String())
+	}
+	if strings.Contains(out.String(), ansi.ResetModeAutoWrap) {
+		t.Fatalf("expected resumed TerminalRenderer in grapheme mode not to emit ResetModeAutoWrap, got %q", out.String())
+	}
+}
+
+func TestCursedRenderer_setWidthMethodNoOpAndResetToWcWidth(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+	r := newCursedRenderer(&out, []string{"TERM=xterm-256color"}, 8, 2)
+	r.start()
+
+	v := NewView("繁體中文\nहिन्दी भाषा")
+	v.AltScreen = true
+	r.render(v)
+	if _, err := r.flush(false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Setting the already-active WcWidth method must be a no-op.
+	out.Reset()
+	r.setWidthMethod(ansi.WcWidth)
+	if r.changed() {
+		t.Fatal("expected renderer not to report changed when width method is unchanged (WcWidth)")
+	}
+	if drawn, err := r.flush(false); err != nil || drawn || out.Len() != 0 {
+		t.Fatalf("expected no redraw for unchanged WcWidth, got drawn=%v err=%v out=%q", drawn, err, out.String())
+	}
+
+	// Switch to GraphemeWidth, flush, then verify repeated GraphemeWidth is a no-op.
+	r.setWidthMethod(ansi.GraphemeWidth)
+	if _, err := r.flush(false); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	r.setWidthMethod(ansi.GraphemeWidth)
+	if r.changed() {
+		t.Fatal("expected renderer not to report changed when width method is unchanged (GraphemeWidth)")
+	}
+	if drawn, err := r.flush(false); err != nil || drawn || out.Len() != 0 {
+		t.Fatalf("expected no redraw for unchanged GraphemeWidth, got drawn=%v err=%v out=%q", drawn, err, out.String())
+	}
+
+	// Switching back to WcWidth must mark dirty, disable mode 2027, and restore WcWidth rendering.
+	out.Reset()
+	r.setWidthMethod(ansi.WcWidth)
+	if !r.changed() {
+		t.Fatal("expected renderer to report changed after switching back to WcWidth")
+	}
+	drawn, err := r.flush(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !drawn {
+		t.Fatal("expected flush to redraw after switching back to WcWidth")
+	}
+	got := out.String()
+	if !strings.Contains(got, ansi.ResetModeUnicodeCore) {
+		t.Fatalf("expected ResetModeUnicodeCore in %q", got)
+	}
+	if !strings.Contains(got, ansi.ResetModeAutoWrap) {
+		t.Fatalf("expected WcWidth TerminalRenderer to emit ResetModeAutoWrap for drift lines, got %q", got)
+	}
+}
