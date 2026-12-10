@@ -46,9 +46,15 @@ type cursedRenderer struct {
 	// each one is independent ([uv.IndependentLine]): drawn on its own then,
 	// a row comes out as it does in the whole frame, so only the rows that
 	// changed are drawn again.
-	rows    []string
-	checked bool
-	failed  int // the row that failed the check, -1 for none
+	rows     []string
+	checked  bool
+	failed   int            // the row that failed the check, -1 for none
+	imgCaps  imageCaps      // how images are drawn
+	images   []*screenImage // the images of the last frame
+	imgDirty bool           // images must be drawn again, e.g. their caps changed
+	kittyHi  uint8          // the high byte of the last Kitty image ID, see [cursedRenderer.nextKittyID]
+	kittyLo  uint8          // the low byte of the last Kitty image ID
+	spareRow bool           // the frame has a blank row below the view, see [cursedRenderer.sixelSpareRow]
 }
 
 var _ renderer = &cursedRenderer{}
@@ -62,6 +68,8 @@ func newCursedRenderer(w io.Writer, env []string, width, height int) (s *cursedR
 	s.width, s.height = width, height // This needs to happen before [cursedRenderer.reset].
 	s.cellbuf = uv.NewScreenBuffer(s.width, s.height)
 	s.failed = -1
+	s.imgCaps = imageCaps{cellW: defaultCellWidth, cellH: defaultCellHeight}
+	s.kittyHi = kittyImageBase()
 	reset(s)
 	return
 }
@@ -219,6 +227,9 @@ func (s *cursedRenderer) close() (err error) {
 			_, _ = s.buf.WriteString(ansi.PopKittyKeyboard(1))
 		}
 
+		// Remove images, so none is left behind on the screen.
+		s.clearImages()
+
 		// Go to the bottom of the screen.
 		// We need to go to the bottom of the screen regardless of whether
 		// we're in alt screen mode or not to avoid leaving the cursor in the
@@ -370,6 +381,10 @@ func (s *cursedRenderer) flushLocked(closing bool) (bool, error) {
 			frameArea.Max.Y = frameHeight
 		}
 	}
+	s.spareRow = !view.AltScreen && s.sixelSpareRow(view.Images, frameArea.Dy())
+	if s.spareRow {
+		frameArea.Max.Y++
+	}
 
 	// An empty screen buffer has zero width as well as zero height.
 	if frameArea.Dy() == 0 {
@@ -384,10 +399,14 @@ func (s *cursedRenderer) flushLocked(closing bool) (bool, error) {
 	// Oversized inline frames retain only the rows that fit on the screen.
 	held := frameArea
 	held.Max.Y = min(held.Max.Y, s.height)
-	if !s.starting && !closing && !s.pendingErase && s.lastView != nil && viewEquals(s.lastView, &view) && held == s.cellbuf.Bounds() {
+	if !s.starting && !closing && !s.pendingErase && !s.imgDirty && s.lastView != nil && viewEquals(s.lastView, &view) && held == s.cellbuf.Bounds() {
 		// No changes, nothing to do.
 		return false, nil
 	}
+
+	// Whether the text renderer clears the screen, taking images drawn over
+	// the text with it.
+	erased := s.starting || s.pendingErase || frameArea != s.cellbuf.Bounds()
 
 	// We're no longer starting.
 	s.starting = false
@@ -406,6 +425,10 @@ func (s *cursedRenderer) flushLocked(closing bool) (bool, error) {
 		// the screen buffer.
 		s.cellbuf.Resize(frameArea.Dx(), frameArea.Dy())
 	}
+
+	// Rows the last frame's images covered hold image cells, not text, so
+	// they are drawn again even when their text didn't change.
+	imageCellRows := s.imageCellRows()
 
 	// A frame of independent rows over one of the same shape draws only the
 	// rows that changed: the others are in the buffer already, untouched, so
@@ -445,7 +468,7 @@ func (s *cursedRenderer) flushLocked(closing bool) (bool, error) {
 	if checked && s.checked && !resized && len(rows) == len(s.rows) && len(rows) <= s.cellbuf.Height() {
 		w := s.cellbuf.Width()
 		for y, row := range rows {
-			if row != s.rows[y] {
+			if row != s.rows[y] || imageCellRows[y] {
 				s.cellbuf.TouchLine(0, y, w)
 				uv.NewStyledString(row).Draw(cells, uv.Rect(0, y, w, 1))
 			}
@@ -461,12 +484,16 @@ func (s *cursedRenderer) flushLocked(closing bool) (bool, error) {
 
 	// If the frame height is greater than the screen height, we drop the
 	// lines from the top of the buffer.
+	var top int
 	if frameHeight := frameArea.Dy(); frameHeight > s.height {
-		s.cellbuf.Lines = s.cellbuf.Lines[frameHeight-s.height:]
+		top = frameHeight - s.height
+		s.cellbuf.Lines = s.cellbuf.Lines[top:]
 	}
+	goneImages := s.layoutImages(view.Images, top)
 
 	// Alt screen mode.
 	shouldUpdateAltScreen := (s.lastView == nil && view.AltScreen) || (s.lastView != nil && s.lastView.AltScreen != view.AltScreen)
+	deletes := s.drawImageCells(goneImages, shouldUpdateAltScreen)
 	if shouldUpdateAltScreen {
 		// We want to enter/exit altscreen mode but defer writing the actual
 		// sequences until we flush the rest of the updates. This is because we
@@ -641,6 +668,19 @@ func (s *cursedRenderer) flushLocked(closing bool) (bool, error) {
 
 	// Render and queue changes to the screen buffer.
 	s.scr.Render(s.cellbuf.RenderBuffer)
+	if !shouldUpdateAltScreen {
+		// Kitty images that are gone are deleted once nothing on screen shows
+		// them. A terminal may show a frame before it's done, as some do when
+		// resized during a synchronized update, and deleting them first would
+		// leave holes until the rest of the frame arrives.
+		_, _ = s.scr.WriteString(deletes)
+	}
+	// tmux loses Sixel images that arrive during a synchronized update, so
+	// there they're drawn right after it.
+	imagesAfterSync := s.imgCaps.tmux && s.syncdUpdates
+	if !imagesAfterSync {
+		s.drawImagesOver(goneImages, erased || shouldUpdateAltScreen)
+	}
 
 	if cur := view.Cursor; cur != nil {
 		// MoveTo must come after [uv.TerminalRenderer.Render] because the
@@ -661,6 +701,19 @@ func (s *cursedRenderer) flushLocked(closing bool) (bool, error) {
 
 	if err := s.scr.Flush(); err != nil {
 		return true, fmt.Errorf("bubbletea: error flushing screen writer: %w", err)
+	}
+
+	var afterSync []byte
+	if imagesAfterSync {
+		n := s.buf.Len()
+		x, y := s.scr.Position()
+		s.drawImagesOver(goneImages, erased || shouldUpdateAltScreen)
+		s.scr.MoveTo(x, y)
+		if err := s.scr.Flush(); err != nil {
+			return true, fmt.Errorf("bubbletea: error flushing screen writer: %w", err)
+		}
+		afterSync = bytes.Clone(s.buf.Bytes()[n:])
+		s.buf.Truncate(n)
 	}
 
 	// Check if we have any render updates to flush.
@@ -693,6 +746,8 @@ func (s *cursedRenderer) flushLocked(closing bool) (bool, error) {
 
 	var buf bytes.Buffer
 	if shouldUpdateAltScreen {
+		// Images of the screen we're leaving are deleted while it's active.
+		buf.WriteString(deletes)
 		// We always reset keyboard enhancements when switching screens
 		// because the terminal is expected to have two different keyboard
 		// registries for main and alt screens.
@@ -737,6 +792,7 @@ func (s *cursedRenderer) flushLocked(closing bool) (bool, error) {
 	} else if (shouldUpdateCursorVis && showCursor) || (hasUpdates && showCursor && didShowCursor) {
 		_, _ = buf.WriteString(ansi.SetModeTextCursorEnable)
 	}
+	buf.Write(afterSync)
 
 	// Reset internal screen renderer buffer.
 	s.buf.Reset()
@@ -752,6 +808,7 @@ func (s *cursedRenderer) flushLocked(closing bool) (bool, error) {
 	}
 
 	s.lastView = &view
+	s.imgDirty = false
 
 	return true, nil
 }
@@ -765,6 +822,13 @@ func (s *cursedRenderer) render(v View) {
 	// can't change what we last reported.
 	if pr := v.ProgramResume; pr != nil {
 		v.ProgramResume = &ProgramResume{Args: slices.Clone(pr.Args), Dir: pr.Dir}
+	}
+	v.Images = slices.Clone(v.Images)
+	for i, im := range v.Images {
+		if im.Clip != nil {
+			c := *im.Clip
+			v.Images[i].Clip = &c
+		}
 	}
 	s.view = v
 	s.viewStale = false
@@ -841,6 +905,7 @@ func (s *cursedRenderer) clearView() {
 	// exits (see close and start). See issue #431.
 	s.view.Content = ""
 	s.view.Cursor = nil
+	s.view.Images = nil
 	s.mu.Unlock()
 }
 
@@ -1012,6 +1077,13 @@ func (s *cursedRenderer) insertAbove(str string) error {
 		s.pendingErase = true
 	}
 
+	// Scrolling and inserting lines may move images drawn over the text
+	// differently than the text, so the next frame draws everything again.
+	if s.hasImagesOver() {
+		s.scr.Erase()
+		s.pendingErase = true
+	}
+
 	if s.logger != nil {
 		s.logger.Printf("insert above: %q", sb.String())
 	}
@@ -1155,7 +1227,8 @@ func viewEquals(a, b *View) bool {
 		a.WindowTitle != b.WindowTitle ||
 		!colorEqual(a.ForegroundColor, b.ForegroundColor) ||
 		!colorEqual(a.BackgroundColor, b.BackgroundColor) ||
-		a.KeyboardEnhancements != b.KeyboardEnhancements {
+		a.KeyboardEnhancements != b.KeyboardEnhancements ||
+		!imagesEqual(a.Images, b.Images) {
 		return false
 	}
 

@@ -152,6 +152,22 @@ func WithFPS(fps int) ProgramOption {
 	}
 }
 
+// WithImageProtocol sets how images are drawn, instead of detecting what the
+// terminal supports. Use it when detection picks the wrong protocol for your
+// terminal. Inside tmux, Kitty graphics are sent through tmux's passthrough,
+// which needs "set -g allow-passthrough on" in the tmux configuration.
+//
+// Example:
+//
+//	```go
+//	p := tea.NewProgram(model{}, tea.WithImageProtocol(tea.ImageProtocolSixel))
+//	```
+func WithImageProtocol(protocol ImageProtocol) ProgramOption {
+	return func(p *Program) {
+		p.imageProtocol = protocol
+	}
+}
+
 // WithColorProfile sets the color profile that the program will use. This is
 // useful when you want to force a specific color profile. By default, Bubble
 // Tea will try to detect the terminal's color profile from environment

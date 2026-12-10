@@ -1,0 +1,15 @@
+half in the clip:
+"\x1b[?25l\x1b_Gf=100,q=2,i=16777217,U=1,c=2,r=2,a=T;<png>\x1b\\\x1b[?2004h\x1b[>4;2m\x1b[>1u\x1b[?u\rabcdefgh\r\nij\x1b[38;5;1m\U0010eeee̍̅̍\U0010eeee̍̍̍\x1b[mmnop\r\nqrstuvwx"
+
+scrolled:
+"\r\x1bMij\x1b[38;5;1m\U0010eeee̅̅̍\U0010eeee̅̍̍\x1b[mm\r\nqr\x1b[38;5;1m\U0010eeee̍̅̍\U0010eeee̍̍̍\x1b[mu"
+
+hidden:
+"\r\x1bMijklm\r\nqrstu"
+
+shown:
+"\r\x1bMij\x1b[38;5;1m\U0010eeee̅̅̍\U0010eeee̅̍̍\x1b[mm\r\nqr\x1b[38;5;1m\U0010eeee̍̅̍\U0010eeee̍̍̍\x1b[mu"
+
+clip changed in place:
+"\r\x1bMijklm\r\nqrstu"
+

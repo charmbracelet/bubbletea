@@ -88,6 +88,15 @@ application.
   <img width="750" src="./http/http.gif" />
 </a>
 
+### Image
+
+The `image` example shows a picture next to some text, drawn with the best
+graphics the terminal supports. Move it with the arrow keys, hide it with
+space, and switch between inline and full-window modes with `a`. Pass a PNG,
+JPEG, or GIF file to show your own picture.
+
+<a href="./image/main.go">Source</a>
+
 ### Default List
 
 The `list-default` example shows how to use the list bubble.

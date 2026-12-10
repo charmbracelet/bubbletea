@@ -12,6 +12,7 @@ import (
 
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/ansi/kitty"
 )
 
 // fakeTerminal answers terminal queries written to it by writing the replies
@@ -150,6 +151,45 @@ func TestShutdownDrainsQueryReplies(t *testing.T) {
 	}
 	if got := readAvailable(t, p.input, time.Second); got != "abc" {
 		t.Fatalf("expected the shell to get %q, got %q", "abc", got)
+	}
+}
+
+// When the terminal is too slow for the drain, the answer to its DA1 request
+// is read later, maybe while the image check runs, and mustn't end the check.
+func TestDrainLateDA1DuringImageCheck(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = r.Close()
+		_ = w.Close()
+	})
+	p := NewProgram(nil, WithContext(t.Context()), WithInput(r), WithOutput(io.Discard),
+		WithEnvironment([]string{"TERM=xterm-kitty"}))
+	p.ttyInput = r
+	p.ttyOutput = w
+
+	// Nothing answers in time, so the drain gives up.
+	p.executeQuery(ansi.RequestModeSynchronizedOutput)
+	p.drainQueryReplies(t.Context())
+
+	p.startImageQuery(false)
+	q := &p.imgQuery
+	for _, msg := range []Msg{
+		uv.PrimaryDeviceAttributesEvent{62, 52}, // the drain's
+		uv.KittyGraphicsEvent{Options: kitty.Options{ID: kittyQueryID}, Payload: []byte("OK")},
+		TerminalVersionMsg{Name: "kitty(0.40.0)"},
+		uv.CellSizeEvent{Width: 11, Height: 22},
+	} {
+		p.imageReply(msg)
+		if q.state != imageQueryRunning {
+			t.Fatalf("the check ended at %#v", msg)
+		}
+	}
+	p.imageReply(uv.PrimaryDeviceAttributesEvent{62, 52})
+	if got := q.support(); q.state != imageQueryDone || got.Protocol != ImageProtocolKitty || got.CellWidth != 11 {
+		t.Errorf("check state %v with %+v, want done with Kitty and 11×22 cells", q.state, got)
 	}
 }
 
