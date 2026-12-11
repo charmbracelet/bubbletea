@@ -454,6 +454,10 @@ func TestChooseImageProtocol(t *testing.T) {
 	}{
 		{"kitty", []string{"TERM=xterm-kitty"}, colorprofile.TrueColor, true, false, "kitty(0.40.0)", ImageProtocolKitty},
 		{"ghostty", []string{"TERM=xterm-ghostty"}, colorprofile.TrueColor, true, false, "ghostty 1.2.0", ImageProtocolKitty},
+		{"rex", []string{"TERM=xterm-256color", "TERM_PROGRAM=rex"}, colorprofile.TrueColor, true, false, "rex 1.0.1", ImageProtocolKitty},
+		{"rex without the kitty answer", []string{"TERM=xterm-256color", "TERM_PROGRAM=rex"}, colorprofile.TrueColor, false, false, "rex 1.0.1", ImageProtocolHalfBlocks},
+		{"tmux in rex", []string{"TERM=tmux-256color", "TMUX=/tmp/tmux", "TERM_PROGRAM=tmux"}, colorprofile.ANSI256, true, false, "rex 1.0.1", ImageProtocolKitty},
+		{"rex-like name", []string{"TERM=xterm-256color"}, colorprofile.TrueColor, true, false, "rexterm 2", ImageProtocolHalfBlocks},
 		{"kitty without 256 colors", []string{"TERM=xterm-kitty"}, colorprofile.ANSI, true, false, "kitty(0.40.0)", ImageProtocolHalfBlocks},
 		{"kitty query only", []string{"TERM=xterm-256color"}, colorprofile.TrueColor, true, true, "Konsole", ImageProtocolSixel},
 		{"wezterm", []string{"TERM_PROGRAM=WezTerm"}, colorprofile.TrueColor, false, true, "WezTerm 20240203", ImageProtocolITerm2},

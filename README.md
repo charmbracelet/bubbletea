@@ -285,7 +285,7 @@ func (m model) View() tea.View {
 ```
 
 Bubble Tea draws it the best way the terminal supports: with the Kitty
-graphics protocol in kitty and Ghostty, iTerm2 inline images in iTerm2 and
+graphics protocol in kitty, Ghostty and Rex, iTerm2 inline images in iTerm2 and
 WezTerm, or Sixel in foot, xterm, Windows Terminal, and others. Any other
 terminal gets colored half blocks, so images show up everywhere. An image
 covers the text in its cells and is cut off at the edges of the view. To move
