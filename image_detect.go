@@ -252,9 +252,9 @@ func (q *imageQuery) support() ImageSupportMsg {
 // chooseImageProtocol picks the best way to draw images from what the
 // terminal told about itself. In order of preference:
 //
-//   - Kitty graphics, in kitty and Ghostty, which also support the Unicode
-//     placeholders images are placed with. Other terminals answering the
-//     Kitty query don't, so they're left out. Images are placed with
+//   - Kitty graphics, in kitty, Ghostty and Rex, which also support the
+//     Unicode placeholders images are placed with. Other terminals answering
+//     the Kitty query don't, so they're left out. Images are placed with
 //     colored text, so it needs at least 256 colors.
 //   - iTerm2 inline images, in iTerm2, WezTerm, and mintty, outside tmux:
 //     it can't place them.
@@ -276,7 +276,7 @@ func chooseImageProtocol(env uv.Environ, profile colorprofile.Profile, kitty, si
 		return slices.ContainsFunc(names, func(n string) bool { return strings.Contains(term, n) })
 	}
 	switch {
-	case kitty && profile >= colorprofile.ANSI256 && is("kitty", "ghostty"):
+	case kitty && profile >= colorprofile.ANSI256 && (is("kitty", "ghostty") || isRex(env, name)):
 		return ImageProtocolKitty
 	case mux == "" && is("iterm", "wezterm", "mintty"):
 		return ImageProtocolITerm2
@@ -285,6 +285,14 @@ func chooseImageProtocol(env uv.Environ, profile colorprofile.Profile, kitty, si
 	default:
 		return ImageProtocolHalfBlocks
 	}
+}
+
+// isRex reports whether the terminal is Rex, by its XTVERSION name or
+// TERM_PROGRAM. The name is matched whole, as "rex" is short enough to occur
+// inside other terminal names.
+func isRex(env uv.Environ, name string) bool {
+	n := strings.ToLower(name)
+	return n == "rex" || strings.HasPrefix(n, "rex ") || strings.EqualFold(env.Getenv("TERM_PROGRAM"), "rex")
 }
 
 // Terminal multiplexers, see [multiplexer].
