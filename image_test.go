@@ -546,8 +546,9 @@ func TestImageSupportQuery(t *testing.T) {
 		// passthrough.
 		{"tmux in kitty", []string{"TERM=tmux-256color", "TMUX=/tmp/tmux"}, "\x1bP>|tmux 3.5\x1b\\" + cellSize + "\x1b[?1;2;4c" +
 			kittyOK + "\x1bP>|kitty(0.40.0)\x1b\\" + "\x1b[?62;52c", ImageProtocolKitty},
-		// Without passthrough, only tmux answers, and the check times out.
-		{"tmux without passthrough", []string{"TERM=tmux-256color", "TMUX=/tmp/tmux"}, cellSize + "\x1b[?1;2;4c", ImageProtocolSixel},
+		// Without passthrough, only tmux answers, which can't tell whether
+		// the terminal it runs in draws Sixel, and the check ends soon after.
+		{"tmux without passthrough", []string{"TERM=tmux-256color", "TMUX=/tmp/tmux"}, cellSize + "\x1b[?1;2;4c", ImageProtocolHalfBlocks},
 		// tmux draws Sixel only when the terminal it runs in does.
 		{"tmux in foot", []string{"TERM=tmux-256color", "TMUX=/tmp/tmux"}, cellSize + "\x1b[?1;2;4c" +
 			"\x1bP>|foot(1.20.0)\x1b\\" + "\x1b[?62;4;22c", ImageProtocolSixel},
@@ -570,6 +571,7 @@ func TestImageSupportQuery(t *testing.T) {
 				WithoutSignals(),
 			)
 			done := make(chan error, 1)
+			start := time.Now()
 			go func() {
 				_, err := p.Run()
 				done <- err
@@ -579,6 +581,9 @@ func TestImageSupportQuery(t *testing.T) {
 			case msg := <-m.support:
 				if msg.Protocol != tt.want || msg.CellWidth != 11 || msg.CellHeight != 22 {
 					t.Errorf("support = %+v, want %s with 11×22 cells", msg, tt.want)
+				}
+				if took := time.Since(start); took >= imageQueryTimeout {
+					t.Errorf("the check took %s, the whole timeout", took)
 				}
 			case <-time.After(5 * time.Second):
 				t.Fatalf("no ImageSupportMsg; output %q", term.String())

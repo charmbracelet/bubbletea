@@ -17,9 +17,14 @@ const kittyQueryID = 7577
 
 // imageQueryTimeout is how long to wait for the terminal to answer the image
 // support queries. Terminals answer the primary device attributes query last,
-// so this is only reached when that answer doesn't come, e.g. through tmux
-// without passthrough.
+// so this is only reached when that answer doesn't come.
 const imageQueryTimeout = time.Second
+
+// passthroughWait is how long to wait, inside tmux, for the terminal tmux
+// runs in once tmux itself has answered. tmux leaves passthrough off by
+// default, and then that answer never comes, while keys typed meanwhile lose
+// their modifiers: modifyOtherKeys is off during the check.
+const passthroughWait = 250 * time.Millisecond
 
 type imageQueryState int
 
@@ -156,6 +161,11 @@ func (p *Program) imageReply(msg Msg) {
 		switch q.da1 {
 		case 1:
 			q.sixel = slices.Contains(msg, 4)
+			if q.da1Want > 1 && q.timer != nil && q.timer.Stop() {
+				q.timer = time.AfterFunc(passthroughWait, func() {
+					p.Send(imageQueryTimeoutMsg{})
+				})
+			}
 		case 2:
 			// Inside tmux, tmux and the terminal it runs in both answer.
 			// tmux reports Sixel whenever it's built with it, but only
@@ -219,6 +229,11 @@ func (p *Program) finishImageQuery() {
 	if p.renderer != nil {
 		p.renderer.holdModifyOtherKeys(false)
 	}
+	if q.da1 < q.da1Want {
+		// Inside tmux, without passthrough, the terminal tmux runs in
+		// didn't tell whether it draws the Sixel tmux reports.
+		q.sixel = false
+	}
 	q.protocol = p.imageProtocol
 	if q.protocol == ImageProtocolAuto {
 		profile := colorprofile.TrueColor
@@ -274,8 +289,9 @@ func (q *imageQuery) support() ImageSupportMsg {
 //     colored text, so it needs at least 256 colors.
 //   - iTerm2 inline images, in iTerm2, WezTerm, and mintty, outside tmux:
 //     it can't place them.
-//   - Sixel, when the terminal reports it. Inside tmux, that's when tmux
-//     supports it, and the terminal tmux runs in does too when it answers.
+//   - Sixel, when the terminal reports it. Inside tmux, that's when both
+//     tmux and the terminal it runs in report it: without passthrough, the
+//     terminal can't, and it's half blocks.
 //   - Half blocks, which work everywhere.
 //
 // Inside GNU screen, which can't pass graphics through, it's always half
