@@ -548,6 +548,11 @@ func TestImageSupportQuery(t *testing.T) {
 			kittyOK + "\x1bP>|kitty(0.40.0)\x1b\\" + "\x1b[?62;52c", ImageProtocolKitty},
 		// Without passthrough, only tmux answers, and the check times out.
 		{"tmux without passthrough", []string{"TERM=tmux-256color", "TMUX=/tmp/tmux"}, cellSize + "\x1b[?1;2;4c", ImageProtocolSixel},
+		// tmux draws Sixel only when the terminal it runs in does.
+		{"tmux in foot", []string{"TERM=tmux-256color", "TMUX=/tmp/tmux"}, cellSize + "\x1b[?1;2;4c" +
+			"\x1bP>|foot(1.20.0)\x1b\\" + "\x1b[?62;4;22c", ImageProtocolSixel},
+		{"tmux in a terminal without sixel", []string{"TERM=tmux-256color", "TMUX=/tmp/tmux"}, cellSize + "\x1b[?1;2;4c" +
+			"\x1b[?62;22c", ImageProtocolHalfBlocks},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -589,8 +594,22 @@ func TestImageSupportQuery(t *testing.T) {
 			if caps.protocol != tt.want || caps.cellW != 11 || caps.cellH != 22 {
 				t.Errorf("renderer caps = %+v, want %s with 11×22 cells", caps, tt.want)
 			}
-			if inTmux := strings.Contains(strings.Join(tt.env, " "), "TMUX="); caps.tmux != inTmux {
+			inTmux := strings.Contains(strings.Join(tt.env, " "), "TMUX=")
+			if caps.tmux != inTmux {
 				t.Errorf("renderer caps tmux = %v, want %v", caps.tmux, inTmux)
+			}
+
+			// Inside tmux, modifyOtherKeys is off from before the check's
+			// queries until the check ends.
+			out := term.String()
+			query := strings.Index(out, "\x1bPtmux;")
+			off := strings.Index(out, ansi.ResetModifyOtherKeys)
+			on := strings.Index(out, ansi.SetModifyOtherKeys2)
+			switch {
+			case inTmux && (off < 0 || off > query || on < query):
+				t.Errorf("modifyOtherKeys off at %d, on at %d, passthrough at %d: %q", off, on, query, out)
+			case !inTmux && (on < 0 || off >= 0 && off < on):
+				t.Errorf("modifyOtherKeys turned off outside tmux: %q", out)
 			}
 		})
 	}
@@ -1219,4 +1238,41 @@ func TestImagesAltScreenRows(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Inside tmux, modifyOtherKeys is off from before the image check's queries
+// until the check ends, even when a frame is drawn in between, and the next
+// frame turns it back on whether or not the check changed how images are
+// drawn.
+func TestImageCheckHoldsModifyOtherKeys(t *testing.T) {
+	t.Parallel()
+	env := []string{"TERM=tmux-256color", "TMUX=/tmp/tmux"}
+	var out bytes.Buffer
+	p := NewProgram(imageSupportModel{},
+		WithContext(t.Context()),
+		WithInput(&bytes.Buffer{}),
+		WithOutput(&out),
+		WithEnvironment(env),
+		WithColorProfile(colorprofile.TrueColor),
+		WithWindowSize(10, 3),
+	)
+	r := newCursedRenderer(&out, env, 10, 3)
+	r.setColorProfile(colorprofile.TrueColor)
+	p.renderer = r
+	r.start()
+	// The check ends without answers, which keeps images as they're drawn.
+	r.setImageCaps(imageCaps{protocol: ImageProtocolHalfBlocks, tmux: true})
+
+	p.render(imageSupportModel{})
+	p.flushFrame()
+	s := out.String()
+	out.Reset()
+	if off, query := strings.Index(s, ansi.ResetModifyOtherKeys), strings.Index(s, "\x1bPtmux;"); off < 0 || off > query {
+		t.Errorf("modifyOtherKeys off at %d, passthrough at %d: %q", off, query, s)
+	}
+	mustNotContain(t, "first frame", s, ansi.SetModifyOtherKeys2)
+
+	p.finishImageQuery()
+	p.flushFrame()
+	mustContain(t, "after the check", out.String(), ansi.SetModifyOtherKeys2)
 }

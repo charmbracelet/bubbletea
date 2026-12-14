@@ -40,6 +40,8 @@ type cursedRenderer struct {
 	pendingErase  bool   // an scr.Erase() is pending and hasn't been drained by flush yet
 	viewStale     bool   // a resize occurred and we are waiting for render() to supply the new View
 	noInput       bool   // whether input is disabled, in which case keyboard enhancement queries are pointless
+	holdKeys      bool   // modifyOtherKeys is left off, see [cursedRenderer.holdModifyOtherKeys]
+	keysOwed      bool   // modifyOtherKeys is turned back on with the next frame
 	onQuery       func() // called when a terminal query is written, see [Program.noteQuery]
 
 	// rows are the last alt screen frame's lines, and checked reports that
@@ -86,6 +88,17 @@ func (s *cursedRenderer) setLogger(logger uv.Logger) {
 // would arrive after the program has exited and leak into the shell.
 func (s *cursedRenderer) setNoInput(noInput bool) {
 	s.noInput = noInput
+}
+
+// holdModifyOtherKeys implements renderer. The image check turns
+// modifyOtherKeys off inside tmux, which otherwise sends the answers of the
+// terminal it runs in as key presses, and the renderer leaves it off until
+// the check is done. The next frame turns it back on.
+func (s *cursedRenderer) holdModifyOtherKeys(hold bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.keysOwed = s.keysOwed || !hold && s.holdKeys
+	s.holdKeys = hold
 }
 
 // resetKeyboardEnhancements writes the sequences that reset keyboard
@@ -195,7 +208,9 @@ func (s *cursedRenderer) start() {
 	if !s.noInput {
 		// Enable modifyOtherKeys and Kitty keyboard protocol.
 		// Both can coexist; terminals ignore what they don't support.
-		_, _ = s.scr.WriteString(ansi.SetModifyOtherKeys2)
+		if !s.holdKeys {
+			_, _ = s.scr.WriteString(ansi.SetModifyOtherKeys2)
+		}
 
 		kittyFlags := keyboardEnhancementsFlags(s.lastView.KeyboardEnhancements)
 		// The entry was popped when the renderer was stopped, so push a fresh
@@ -226,6 +241,7 @@ func (s *cursedRenderer) close() (err error) {
 			_, _ = s.buf.WriteString(ansi.ResetModifyOtherKeys)
 			_, _ = s.buf.WriteString(ansi.PopKittyKeyboard(1))
 		}
+		s.keysOwed = false
 
 		// Remove images, so none is left behind on the screen.
 		s.clearImages()
@@ -352,7 +368,7 @@ func (s *cursedRenderer) changed() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.starting || s.pendingErase || !viewEquals(s.lastView, &s.view)
+	return s.starting || s.pendingErase || s.keysOwed || !viewEquals(s.lastView, &s.view)
 }
 
 // flushLocked is [cursedRenderer.flush] for callers that hold s.mu.
@@ -399,7 +415,7 @@ func (s *cursedRenderer) flushLocked(closing bool) (bool, error) {
 	// Oversized inline frames retain only the rows that fit on the screen.
 	held := frameArea
 	held.Max.Y = min(held.Max.Y, s.height)
-	if !s.starting && !closing && !s.pendingErase && !s.imgDirty && s.lastView != nil && viewEquals(s.lastView, &view) && held == s.cellbuf.Bounds() {
+	if !s.starting && !closing && !s.pendingErase && !s.imgDirty && !s.keysOwed && s.lastView != nil && viewEquals(s.lastView, &view) && held == s.cellbuf.Bounds() {
 		// No changes, nothing to do.
 		return false, nil
 	}
@@ -551,6 +567,13 @@ func (s *cursedRenderer) flushLocked(closing bool) (bool, error) {
 		}
 	}
 
+	if s.keysOwed {
+		s.keysOwed = false
+		if !s.noInput && !s.holdKeys {
+			_, _ = s.scr.WriteString(ansi.SetModifyOtherKeys2)
+		}
+	}
+
 	// kitty keyboard protocol. Skipped entirely when input is disabled: the
 	// enhancements only affect keyboard input, and querying the terminal
 	// would leave its response unconsumed, leaking into the shell after
@@ -562,7 +585,9 @@ func (s *cursedRenderer) flushLocked(closing bool) (bool, error) {
 		// two different states for the main and alt screen.
 
 		// Enable modifyOtherKeys and Kitty keyboard protocol.
-		_, _ = s.scr.WriteString(ansi.SetModifyOtherKeys2)
+		if !s.holdKeys {
+			_, _ = s.scr.WriteString(ansi.SetModifyOtherKeys2)
+		}
 
 		kittyFlags := keyboardEnhancementsFlags(view.KeyboardEnhancements)
 		if s.lastView == nil || view.AltScreen != s.lastView.AltScreen {

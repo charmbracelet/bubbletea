@@ -65,9 +65,12 @@ type imageQueryTimeoutMsg struct{}
 //
 // The check asks the terminal for Kitty graphics support, its name, its cell
 // size, and its primary device attributes, which tell about Sixel support
-// and come last, so their answer ends the check. Inside tmux, the Kitty and
-// name queries go through passthrough to the terminal tmux runs in, while
-// tmux answers the others itself: it draws Sixel images itself.
+// and come last, so their answer ends the check. Inside tmux, the Kitty,
+// name, and a second device attributes query go through passthrough to the
+// terminal tmux runs in, while tmux answers the others itself: it draws
+// Sixel images itself. tmux sends the answers through passthrough as key
+// presses while modifyOtherKeys is on, with extended-keys set, so it's off
+// until the check ends.
 func (p *Program) startImageQuery(answer bool) {
 	q := &p.imgQuery
 	switch q.state {
@@ -93,6 +96,10 @@ func (p *Program) startImageQuery(answer bool) {
 		wrap := func(s string) string { return s }
 		if multiplexer(p.environ) == muxTmux {
 			wrap = ansi.TmuxPassthrough
+			seq.WriteString(ansi.ResetModifyOtherKeys)
+			if p.renderer != nil {
+				p.renderer.holdModifyOtherKeys(true)
+			}
 		}
 		o := kitty.Options{Action: kitty.Query, ID: kittyQueryID, Format: kitty.RGB, ImageWidth: 1, ImageHeight: 1}
 		seq.WriteString(wrap(ansi.KittyGraphics([]byte("AAAA"), o.Options()...)))
@@ -146,9 +153,15 @@ func (p *Program) imageReply(msg Msg) {
 			return
 		}
 		q.da1++
-		if q.da1 == 1 {
-			// Inside tmux, the first answer comes from tmux itself.
+		switch q.da1 {
+		case 1:
 			q.sixel = slices.Contains(msg, 4)
+		case 2:
+			// Inside tmux, tmux and the terminal it runs in both answer.
+			// tmux reports Sixel whenever it's built with it, but only
+			// draws it in a terminal that does, and a placeholder text
+			// otherwise.
+			q.sixel = q.sixel && slices.Contains(msg, 4)
 		}
 		if q.da1 >= q.da1Want {
 			p.finishImageQuery()
@@ -202,6 +215,9 @@ func (p *Program) finishImageQuery() {
 	q.state = imageQueryDone
 	if q.timer != nil {
 		q.timer.Stop()
+	}
+	if p.renderer != nil {
+		p.renderer.holdModifyOtherKeys(false)
 	}
 	q.protocol = p.imageProtocol
 	if q.protocol == ImageProtocolAuto {
@@ -259,7 +275,7 @@ func (q *imageQuery) support() ImageSupportMsg {
 //   - iTerm2 inline images, in iTerm2, WezTerm, and mintty, outside tmux:
 //     it can't place them.
 //   - Sixel, when the terminal reports it. Inside tmux, that's when tmux
-//     supports it.
+//     supports it, and the terminal tmux runs in does too when it answers.
 //   - Half blocks, which work everywhere.
 //
 // Inside GNU screen, which can't pass graphics through, it's always half

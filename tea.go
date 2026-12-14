@@ -1169,6 +1169,10 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 		p.writeErr = nil
 		p.writeErrMu.Unlock()
 		p.imgQuery = imageQuery{}
+		if p.renderer != nil {
+			// A check the last run didn't finish may still hold it.
+			p.renderer.holdModifyOtherKeys(false)
+		}
 	}
 	p.ranOnce = true
 

@@ -73,6 +73,10 @@ type renderer interface {
 
 	// setImageCaps sets how images are drawn.
 	setImageCaps(imageCaps)
+
+	// holdModifyOtherKeys keeps modifyOtherKeys off while hold is set, and
+	// turns it back on after.
+	holdModifyOtherKeys(hold bool)
 }
 
 type printLineMessage struct {
