@@ -172,8 +172,9 @@ const queryReplyWindow = time.Second
 // [ExecProcess], or the shell once the program exits (#1590).
 //
 // It sends a Primary Device Attributes (DA1) request and reads input until
-// the terminal answers it. Terminals answer requests in order, so by then
-// every earlier reply has been read. Nothing is drained when the last query
+// the terminal answers it and every earlier DA1 request still waiting for its
+// answer. Terminals answer requests in order, so by then every earlier reply
+// has been read. Nothing is drained when the last query
 // was sent long enough ago for its reply to have been read already.
 func (p *Program) drainQueryReplies(ctx context.Context) []Msg {
 	last := p.lastQuery.Swap(0)
@@ -222,9 +223,11 @@ func (p *Program) drainQueryReplies(ctx context.Context) []Msg {
 		select {
 		case ev := <-eventc:
 			if _, ok := ev.(uv.PrimaryDeviceAttributesEvent); ok {
-				// Every earlier reply has been read.
 				p.da1Answered()
-				cancel()
+				if p.da1Pending.Load() <= 0 {
+					// Every earlier reply has been read.
+					cancel()
+				}
 				continue
 			}
 			events = append(events, ev)

@@ -607,8 +607,9 @@ type Program struct {
 
 	// da1Pending counts the primary device attributes (DA1) requests written
 	// for anyone but the image check that haven't been answered: the
-	// program's own, sent with [Raw], and the one [Program.drainQueryReplies]
-	// sends. See [Program.imageReply].
+	// program's own, sent with [Raw], the one [Program.drainQueryReplies]
+	// sends, and the image check's once it ended without their answers. See
+	// [Program.imageReply].
 	da1Pending atomic.Int64
 
 	// modes keeps track of terminal modes that have been enabled or disabled.
@@ -636,6 +637,8 @@ type Program struct {
 	imageProtocol ImageProtocol
 	// imgQuery is the check of how the terminal draws images.
 	imgQuery imageQuery
+	// tmuxPassthrough replaces [tmuxPassthrough] in tests.
+	tmuxPassthrough func(uv.Environ) (allowed, known bool)
 
 	mu sync.Mutex
 }

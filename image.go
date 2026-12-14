@@ -170,7 +170,8 @@ func (p ImageProtocol) String() string {
 // ImageSupportMsg reports how the terminal draws images. Bubble Tea checks
 // the terminal once, the first time a view has an image or when you ask with
 // [RequestImageSupport], and then sends this message. It's sent again when
-// the size of a cell changes, for example with the font size.
+// the size of a cell changes, for example with the font size, and when the
+// terminal's answers come too late for the check, over a slow connection.
 //
 // Images work without it: use it to adapt your program, for example to show
 // a smaller image when it would be drawn with half-blocks, or to size an

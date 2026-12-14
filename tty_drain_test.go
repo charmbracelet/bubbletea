@@ -234,3 +234,47 @@ func TestCursedRendererReportsQueries(t *testing.T) {
 		t.Fatalf("expected the query to be reported once, got %d", queries)
 	}
 }
+
+// The answers an image check ended without are read too, before the drain's
+// own: they may come late, over a slow connection.
+func TestDrainQueryRepliesOwedByImageCheck(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = r.Close()
+		_ = w.Close()
+	})
+	// The terminal answers the drain's request a moment after the late
+	// answer, so they're read apart.
+	slow := writerFunc(func(b []byte) (int, error) {
+		if bytes.Contains(b, []byte(ansi.RequestPrimaryDeviceAttributes)) {
+			time.AfterFunc(50*time.Millisecond, func() { _, _ = io.WriteString(w, "\x1b[?62;22c") })
+		}
+		return len(b), nil
+	})
+	p := NewProgram(nil, WithInput(r), WithOutput(slow))
+	p.ttyInput = r
+	p.ttyOutput = w
+	p.da1Pending.Store(1)
+	p.noteQuery()
+	if _, err := io.WriteString(w, "\x1b[?62;4c"); err != nil { // the late one
+		t.Fatal(err)
+	}
+
+	p.drainQueryReplies(t.Context())
+	if n := p.da1Pending.Load(); n != 0 {
+		t.Fatalf("%d DA1 answers pending", n)
+	}
+	if _, err := io.WriteString(w, "abc"); err != nil {
+		t.Fatal(err)
+	}
+	if got := readAvailable(t, p.input, time.Second); got != "abc" {
+		t.Fatalf("expected next reader to get %q, got %q", "abc", got)
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(b []byte) (int, error) { return f(b) }

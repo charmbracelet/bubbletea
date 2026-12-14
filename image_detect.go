@@ -1,6 +1,9 @@
 package tea
 
 import (
+	"context"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"time"
@@ -20,11 +23,8 @@ const kittyQueryID = 7577
 // so this is only reached when that answer doesn't come.
 const imageQueryTimeout = time.Second
 
-// passthroughWait is how long to wait, inside tmux, for the terminal tmux
-// runs in once tmux itself has answered. tmux leaves passthrough off by
-// default, and then that answer never comes, while keys typed meanwhile lose
-// their modifiers: modifyOtherKeys is off during the check.
-const passthroughWait = 250 * time.Millisecond
+// tmuxTimeout is how long to wait for tmux to tell whether passthrough is on.
+const tmuxTimeout = 500 * time.Millisecond
 
 type imageQueryState int
 
@@ -73,7 +73,8 @@ type imageQueryTimeoutMsg struct{}
 // and come last, so their answer ends the check. Inside tmux, the Kitty,
 // name, and a second device attributes query go through passthrough to the
 // terminal tmux runs in, while tmux answers the others itself: it draws
-// Sixel images itself. tmux sends the answers through passthrough as key
+// Sixel images itself. They're only sent when tmux allows passthrough, which
+// it doesn't by default. tmux sends the answers through passthrough as key
 // presses while modifyOtherKeys is on, with extended-keys set, so it's off
 // until the check ends.
 func (p *Program) startImageQuery(answer bool) {
@@ -97,9 +98,10 @@ func (p *Program) startImageQuery(answer bool) {
 
 	var seq strings.Builder
 	q.da1Want = 1
-	if p.imageProtocol == ImageProtocolAuto && multiplexer(p.environ) != muxScreen {
+	mux := multiplexer(p.environ)
+	if p.imageProtocol == ImageProtocolAuto && mux != muxScreen && (mux != muxTmux || p.passthrough()) {
 		wrap := func(s string) string { return s }
-		if multiplexer(p.environ) == muxTmux {
+		if mux == muxTmux {
 			wrap = ansi.TmuxPassthrough
 			seq.WriteString(ansi.ResetModifyOtherKeys)
 			if p.renderer != nil {
@@ -109,7 +111,7 @@ func (p *Program) startImageQuery(answer bool) {
 		o := kitty.Options{Action: kitty.Query, ID: kittyQueryID, Format: kitty.RGB, ImageWidth: 1, ImageHeight: 1}
 		seq.WriteString(wrap(ansi.KittyGraphics([]byte("AAAA"), o.Options()...)))
 		seq.WriteString(wrap(ansi.RequestNameVersion))
-		if multiplexer(p.environ) == muxTmux {
+		if mux == muxTmux {
 			seq.WriteString(wrap(ansi.RequestPrimaryDeviceAttributes))
 			q.da1Want++
 		}
@@ -124,6 +126,40 @@ func (p *Program) startImageQuery(answer bool) {
 	})
 }
 
+// passthrough reports whether tmux passes the program's sequences through to
+// the terminal it runs in, which it does when it can't tell. The tmux of
+// another machine, such as an SSH client's with [WithEnvironment], can't be
+// asked.
+func (p *Program) passthrough() bool {
+	check := p.tmuxPassthrough
+	if check == nil {
+		if p.environ.Getenv("TMUX") != os.Getenv("TMUX") {
+			return true
+		}
+		check = tmuxPassthrough
+	}
+	allowed, known := check(p.environ)
+	return allowed || !known
+}
+
+// tmuxPassthrough asks tmux whether the program's pane allows passthrough,
+// and reports whether tmux said: tmux before 3.3 has no such option, and
+// always passes sequences through.
+func tmuxPassthrough(env uv.Environ) (allowed, known bool) {
+	socket, _, _ := strings.Cut(env.Getenv("TMUX"), ",")
+	args := []string{"-S", socket, "show", "-Apv"}
+	if pane := env.Getenv("TMUX_PANE"); pane != "" {
+		args = append(args, "-t", pane)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), tmuxTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "tmux", append(args, "allow-passthrough")...).Output() //nolint:gosec // option values, no shell
+	if err != nil {
+		return false, false
+	}
+	return strings.TrimSpace(string(out)) != "off", true
+}
+
 // imageReply takes in a terminal answer to the image support queries.
 //
 // Terminals answer in order, so the answers to DA1 requests sent before the
@@ -133,6 +169,11 @@ func (p *Program) startImageQuery(answer bool) {
 // answers none of them, such as one that doesn't report its cell size, ends
 // the check with its first DA1 answer once those sent before the check were
 // answered.
+//
+// Kitty and name answers that come after the check ended, e.g. over a slow
+// connection, still change how images are drawn. Late DA1 answers don't:
+// inside tmux, they can't be told from tmux's answers to the program's own.
+// They're counted in [Program.da1Pending] instead.
 func (p *Program) imageReply(msg Msg) {
 	q := &p.imgQuery
 	running := q.state == imageQueryRunning
@@ -141,10 +182,12 @@ func (p *Program) imageReply(msg Msg) {
 		if msg.Options.ID == kittyQueryID {
 			q.answered = q.answered || running
 			q.kitty = q.kitty || string(msg.Payload) == "OK"
+			p.pickImageProtocol()
 		}
 	case TerminalVersionMsg:
 		if !strings.HasPrefix(strings.ToLower(msg.Name), "tmux") {
 			q.name = msg.Name
+			p.pickImageProtocol()
 		}
 	case uv.PrimaryDeviceAttributesEvent:
 		switch {
@@ -161,11 +204,6 @@ func (p *Program) imageReply(msg Msg) {
 		switch q.da1 {
 		case 1:
 			q.sixel = slices.Contains(msg, 4)
-			if q.da1Want > 1 && q.timer != nil && q.timer.Stop() {
-				q.timer = time.AfterFunc(passthroughWait, func() {
-					p.Send(imageQueryTimeoutMsg{})
-				})
-			}
 		case 2:
 			// Inside tmux, tmux and the terminal it runs in both answer.
 			// tmux reports Sixel whenever it's built with it, but only
@@ -229,10 +267,26 @@ func (p *Program) finishImageQuery() {
 	if p.renderer != nil {
 		p.renderer.holdModifyOtherKeys(false)
 	}
-	if q.da1 < q.da1Want {
-		// Inside tmux, without passthrough, the terminal tmux runs in
-		// didn't tell whether it draws the Sixel tmux reports.
+	if owed := q.da1Want - q.da1; owed > 0 {
+		// The answers may still come, so they're read before the terminal
+		// is handed on, see [Program.drainQueryReplies].
+		p.da1Pending.Add(int64(owed))
+		p.noteQuery()
+	}
+	if multiplexer(p.environ) == muxTmux && q.da1 < 2 {
+		// The terminal tmux runs in didn't tell whether it draws the Sixel
+		// tmux reports: passthrough is off, or it didn't answer in time.
 		q.sixel = false
+	}
+	p.pickImageProtocol()
+}
+
+// pickImageProtocol picks how images are drawn once the check is done, from
+// what the terminal told so far.
+func (p *Program) pickImageProtocol() {
+	q := &p.imgQuery
+	if q.state != imageQueryDone {
+		return
 	}
 	q.protocol = p.imageProtocol
 	if q.protocol == ImageProtocolAuto {
@@ -290,8 +344,8 @@ func (q *imageQuery) support() ImageSupportMsg {
 //   - iTerm2 inline images, in iTerm2, WezTerm, and mintty, outside tmux:
 //     it can't place them.
 //   - Sixel, when the terminal reports it. Inside tmux, that's when both
-//     tmux and the terminal it runs in report it: without passthrough, the
-//     terminal can't, and it's half blocks.
+//     tmux and the terminal it runs in report it in time: without
+//     passthrough, the terminal can't, and it's half blocks.
 //   - Half blocks, which work everywhere.
 //
 // Inside GNU screen, which can't pass graphics through, it's always half

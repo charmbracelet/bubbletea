@@ -6,6 +6,8 @@ import (
 	"image"
 	"image/color"
 	"io"
+	"os"
+	"os/exec"
 	"regexp"
 	"strings"
 	"sync"
@@ -15,6 +17,7 @@ import (
 	"github.com/charmbracelet/colorprofile"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/ansi/kitty"
 	"github.com/charmbracelet/x/exp/golden"
 )
 
@@ -534,26 +537,31 @@ func TestImageSupportQuery(t *testing.T) {
 		cellSize = "\x1b[6;22;11t"
 	)
 	for _, tt := range []struct {
-		name    string
-		env     []string
-		replies string
-		want    ImageProtocol
+		name          string
+		env           []string
+		replies       string
+		want          ImageProtocol
+		noPassthrough bool // tmux says passthrough is off
+		slow          bool // the check waits for its timeout
 	}{
-		{"kitty", []string{"TERM=xterm-kitty"}, kittyOK + "\x1bP>|kitty(0.40.0)\x1b\\" + cellSize + "\x1b[?62;52c", ImageProtocolKitty},
-		{"sixel", []string{"TERM=foot"}, "\x1bP>|foot(1.20.0)\x1b\\" + cellSize + "\x1b[?62;4;22c", ImageProtocolSixel},
-		{"no graphics", []string{"TERM=xterm-256color"}, cellSize + "\x1b[?62;22c", ImageProtocolHalfBlocks},
+		{"kitty", []string{"TERM=xterm-kitty"}, kittyOK + "\x1bP>|kitty(0.40.0)\x1b\\" + cellSize + "\x1b[?62;52c", ImageProtocolKitty, false, false},
+		{"sixel", []string{"TERM=foot"}, "\x1bP>|foot(1.20.0)\x1b\\" + cellSize + "\x1b[?62;4;22c", ImageProtocolSixel, false, false},
+		{"no graphics", []string{"TERM=xterm-256color"}, cellSize + "\x1b[?62;22c", ImageProtocolHalfBlocks, false, false},
 		// tmux answers first, then the terminal it runs in, through
 		// passthrough.
 		{"tmux in kitty", []string{"TERM=tmux-256color", "TMUX=/tmp/tmux"}, "\x1bP>|tmux 3.5\x1b\\" + cellSize + "\x1b[?1;2;4c" +
-			kittyOK + "\x1bP>|kitty(0.40.0)\x1b\\" + "\x1b[?62;52c", ImageProtocolKitty},
-		// Without passthrough, only tmux answers, which can't tell whether
-		// the terminal it runs in draws Sixel, and the check ends soon after.
-		{"tmux without passthrough", []string{"TERM=tmux-256color", "TMUX=/tmp/tmux"}, cellSize + "\x1b[?1;2;4c", ImageProtocolHalfBlocks},
+			kittyOK + "\x1bP>|kitty(0.40.0)\x1b\\" + "\x1b[?62;52c", ImageProtocolKitty, false, false},
+		// Without passthrough, only tmux is asked, which can't tell whether
+		// the terminal it runs in draws Sixel.
+		{"tmux without passthrough", []string{"TERM=tmux-256color", "TMUX=/tmp/tmux"}, cellSize + "\x1b[?1;2;4c", ImageProtocolHalfBlocks, true, false},
+		// With passthrough, but the terminal tmux runs in doesn't answer in
+		// time.
+		{"tmux, terminal silent", []string{"TERM=tmux-256color", "TMUX=/tmp/tmux"}, cellSize + "\x1b[?1;2;4c", ImageProtocolHalfBlocks, false, true},
 		// tmux draws Sixel only when the terminal it runs in does.
 		{"tmux in foot", []string{"TERM=tmux-256color", "TMUX=/tmp/tmux"}, cellSize + "\x1b[?1;2;4c" +
-			"\x1bP>|foot(1.20.0)\x1b\\" + "\x1b[?62;4;22c", ImageProtocolSixel},
+			"\x1bP>|foot(1.20.0)\x1b\\" + "\x1b[?62;4;22c", ImageProtocolSixel, false, false},
 		{"tmux in a terminal without sixel", []string{"TERM=tmux-256color", "TMUX=/tmp/tmux"}, cellSize + "\x1b[?1;2;4c" +
-			"\x1b[?62;22c", ImageProtocolHalfBlocks},
+			"\x1b[?62;22c", ImageProtocolHalfBlocks, false, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -570,6 +578,7 @@ func TestImageSupportQuery(t *testing.T) {
 				WithWindowSize(10, 3),
 				WithoutSignals(),
 			)
+			p.tmuxPassthrough = func(uv.Environ) (bool, bool) { return !tt.noPassthrough, true }
 			done := make(chan error, 1)
 			start := time.Now()
 			go func() {
@@ -582,8 +591,8 @@ func TestImageSupportQuery(t *testing.T) {
 				if msg.Protocol != tt.want || msg.CellWidth != 11 || msg.CellHeight != 22 {
 					t.Errorf("support = %+v, want %s with 11×22 cells", msg, tt.want)
 				}
-				if took := time.Since(start); took >= imageQueryTimeout {
-					t.Errorf("the check took %s, the whole timeout", took)
+				if took := time.Since(start); took >= imageQueryTimeout != tt.slow {
+					t.Errorf("the check took %s", took)
 				}
 			case <-time.After(5 * time.Second):
 				t.Fatalf("no ImageSupportMsg; output %q", term.String())
@@ -605,12 +614,16 @@ func TestImageSupportQuery(t *testing.T) {
 			}
 
 			// Inside tmux, modifyOtherKeys is off from before the check's
-			// queries until the check ends.
+			// queries until the check ends, and only when they go through
+			// passthrough.
 			out := term.String()
 			query := strings.Index(out, "\x1bPtmux;")
 			off := strings.Index(out, ansi.ResetModifyOtherKeys)
 			on := strings.Index(out, ansi.SetModifyOtherKeys2)
 			switch {
+			case tt.noPassthrough && (query >= 0 || off >= 0 && off < on):
+				t.Errorf("passthrough at %d, modifyOtherKeys off at %d, without passthrough: %q", query, off, out)
+			case tt.noPassthrough:
 			case inTmux && (off < 0 || off > query || on < query):
 				t.Errorf("modifyOtherKeys off at %d, on at %d, passthrough at %d: %q", off, on, query, out)
 			case !inTmux && (on < 0 || off >= 0 && off < on):
@@ -1280,4 +1293,87 @@ func TestImageCheckHoldsModifyOtherKeys(t *testing.T) {
 	p.finishImageQuery()
 	p.flushFrame()
 	mustContain(t, "after the check", out.String(), ansi.SetModifyOtherKeys2)
+}
+
+// Answers of the terminal tmux runs in that come after the check ended
+// change how images are drawn, except DA1 answers, which can't be told from
+// tmux's answers to the program's own, and aren't taken for them either.
+func TestImageSupportLateAnswers(t *testing.T) {
+	t.Parallel()
+	p := NewProgram(imageSupportModel{},
+		WithContext(t.Context()),
+		WithInput(&bytes.Buffer{}),
+		WithOutput(io.Discard),
+		WithEnvironment([]string{"TERM=tmux-256color", "TMUX=/tmp/tmux"}),
+		WithColorProfile(colorprofile.TrueColor),
+	)
+	p.tmuxPassthrough = func(uv.Environ) (bool, bool) { return true, true }
+	p.startImageQuery(false)
+	p.imageReply(uv.PrimaryDeviceAttributesEvent{1, 2, 4}) // tmux
+	p.finishImageQuery()                                   // the timeout
+	if got := p.imgQuery.protocol; got != ImageProtocolHalfBlocks {
+		t.Fatalf("protocol %s before the terminal tmux runs in answered", got)
+	}
+	pending := func(want int64) {
+		t.Helper()
+		if n := p.da1Pending.Load(); n != want {
+			t.Fatalf("%d DA1 answers pending, want %d", n, want)
+		}
+	}
+	pending(1)
+
+	p.noteDA1Requests(ansi.RequestPrimaryDeviceAttributes) // the program's
+	pending(2)
+	p.imageReply(uv.KittyGraphicsEvent{Options: kitty.Options{ID: kittyQueryID}, Payload: []byte("OK")})
+	p.imageReply(TerminalVersionMsg{Name: "kitty(0.40.0)"})
+	if got := p.imgQuery.protocol; got != ImageProtocolKitty {
+		t.Fatalf("protocol %s once kitty answered", got)
+	}
+	p.imageReply(uv.PrimaryDeviceAttributesEvent{62, 4}) // kitty, late
+	if got := p.imgQuery.protocol; got != ImageProtocolKitty {
+		t.Fatalf("protocol %s after a late DA1 answer", got)
+	}
+	pending(1)
+	p.imageReply(uv.PrimaryDeviceAttributesEvent{1, 2, 4}) // tmux, to the program
+	pending(0)
+}
+
+// tmux tells whether the pane allows passthrough, and nothing when it can't
+// be asked.
+func TestTmuxPassthrough(t *testing.T) {
+	t.Parallel()
+	if _, known := tmuxPassthrough(uv.Environ{"TMUX=" + t.TempDir() + "/none,1,0"}); known {
+		t.Fatal("known without tmux")
+	}
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("no tmux")
+	}
+	dir, err := os.MkdirTemp("", "tmux") // short: sockets have a length limit
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	socket := dir + "/s"
+	tmux := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("tmux", append([]string{"-S", socket, "-f", os.DevNull}, args...)...).Output()
+		if err != nil {
+			t.Skipf("tmux %v: %v", args, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	tmux("new-session", "-d", "-x", "10", "-y", "5")
+	t.Cleanup(func() { _ = exec.Command("tmux", "-S", socket, "kill-server").Run() })
+	pane := tmux("display", "-p", "#{pane_id}")
+	env := uv.Environ{"TMUX=" + socket + ",1,0", "TMUX_PANE=" + pane}
+	for _, v := range []string{"off", "on", "all"} {
+		tmux("set", "-p", "-t", pane, "allow-passthrough", v)
+		if allowed, known := tmuxPassthrough(env); allowed != (v != "off") || !known {
+			t.Errorf("%s: allowed %v, known %v", v, allowed, known)
+		}
+		// A program for another machine, as over SSH, doesn't ask this tmux.
+		if p := NewProgram(nil, WithEnvironment(env)); v == "off" && !p.passthrough() {
+			t.Error("asked the tmux of another machine")
+		}
+	}
 }
