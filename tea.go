@@ -610,6 +610,9 @@ type Program struct {
 	// program's own, sent with [Raw], and the one [Program.drainQueryReplies]
 	// sends. See [Program.imageReply].
 	da1Pending atomic.Int64
+	// da1Owed counts the image check's DA1 requests it ended without the
+	// answers of. Inside tmux, they may never come, so a drain forgets them.
+	da1Owed atomic.Int64
 
 	// modes keeps track of terminal modes that have been enabled or disabled.
 	ignoreSignals uint32
@@ -636,6 +639,8 @@ type Program struct {
 	imageProtocol ImageProtocol
 	// imgQuery is the check of how the terminal draws images.
 	imgQuery imageQuery
+	// tmuxPassthrough replaces [tmuxPassthrough] in tests.
+	tmuxPassthrough func(uv.Environ) (allowed, known bool)
 
 	mu sync.Mutex
 }
@@ -950,6 +955,10 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 			case requestImageSupportMsg:
 				p.startImageQuery(true)
 
+			case imagePassthroughMsg:
+				p.imagePassthrough(msg)
+				continue
+
 			case imageQueryTimeoutMsg:
 				p.finishImageQuery()
 				continue
@@ -1169,6 +1178,10 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 		p.writeErr = nil
 		p.writeErrMu.Unlock()
 		p.imgQuery = imageQuery{}
+		if p.renderer != nil {
+			// A check the last run didn't finish may still hold it.
+			p.renderer.holdModifyOtherKeys(false)
+		}
 	}
 	p.ranOnce = true
 

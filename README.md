@@ -292,8 +292,9 @@ covers the text in its cells and is cut off at the edges of the view. To move
 it, change `X` and `Y`. To remove it, leave it out of the view.
 
 Inside tmux, Kitty graphics go through tmux's passthrough, which needs `set -g
-allow-passthrough on`, and tmux draws Sixel images itself when it supports
-them. Inside GNU screen, images are drawn with half blocks.
+allow-passthrough on`. tmux draws Sixel images itself when both it and the
+terminal it runs in support them, which takes passthrough to find out too.
+Without it, images are drawn with half blocks, as they are inside GNU screen.
 
 See the [image example][image] and the [docs][image-docs] for more.
 
