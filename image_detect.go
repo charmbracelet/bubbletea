@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/charmbracelet/colorprofile"
@@ -54,6 +55,8 @@ type imageQuery struct {
 	answered bool
 	da1Ahead int64
 
+	probing bool // tmux is being asked whether it allows passthrough
+
 	sent ImageSupportMsg // the last result sent to the model
 
 	cellW, cellH int // the cell size in pixels, from CSI 16 t
@@ -64,6 +67,9 @@ type imageQuery struct {
 // imageQueryTimeoutMsg ends the image support check when the terminal
 // doesn't answer.
 type imageQueryTimeoutMsg struct{}
+
+// imagePassthroughMsg tells the image check whether tmux allows passthrough.
+type imagePassthroughMsg struct{ allowed bool }
 
 // startImageQuery checks how the terminal draws images, once. When answer is
 // set and the check is already done, the result is sent again.
@@ -95,11 +101,35 @@ func (p *Program) startImageQuery(answer bool) {
 		p.finishImageQuery()
 		return
 	}
+	if p.imageProtocol == ImageProtocolAuto && multiplexer(p.environ) == muxTmux {
+		// Asking tmux starts a process, which the event loop doesn't wait
+		// for.
+		q.probing = true
+		go func() { p.Send(imagePassthroughMsg{allowed: p.passthrough()}) }()
+		return
+	}
+	p.sendImageQueries(false)
+}
 
+// imagePassthrough takes in whether tmux allows passthrough, and goes on with
+// the image check.
+func (p *Program) imagePassthrough(msg imagePassthroughMsg) {
+	q := &p.imgQuery
+	if !q.probing || q.state != imageQueryRunning {
+		return
+	}
+	q.probing = false
+	p.sendImageQueries(msg.allowed)
+}
+
+// sendImageQueries sends the image check's queries, through tmux's
+// passthrough as well when it's allowed.
+func (p *Program) sendImageQueries(passthrough bool) {
+	q := &p.imgQuery
 	var seq strings.Builder
 	q.da1Want = 1
 	mux := multiplexer(p.environ)
-	if p.imageProtocol == ImageProtocolAuto && mux != muxScreen && (mux != muxTmux || p.passthrough()) {
+	if p.imageProtocol == ImageProtocolAuto && mux != muxScreen && (mux != muxTmux || passthrough) {
 		wrap := func(s string) string { return s }
 		if mux == muxTmux {
 			wrap = ansi.TmuxPassthrough
@@ -119,7 +149,7 @@ func (p *Program) startImageQuery(answer bool) {
 	seq.WriteString(ansi.WindowOp(16)) // cell size
 	seq.WriteString(ansi.WindowOp(14)) // window size in pixels
 	seq.WriteString(ansi.RequestPrimaryDeviceAttributes)
-	q.da1Ahead = max(p.da1Pending.Load(), 0)
+	q.da1Ahead = max(p.da1Pending.Load(), 0) + max(p.da1Owed.Load(), 0)
 	p.executeQuery(seq.String())
 	q.timer = time.AfterFunc(imageQueryTimeout, func() {
 		p.Send(imageQueryTimeoutMsg{})
@@ -171,9 +201,12 @@ func tmuxPassthrough(env uv.Environ) (allowed, known bool) {
 // answered.
 //
 // Kitty and name answers that come after the check ended, e.g. over a slow
-// connection, still change how images are drawn. Late DA1 answers don't:
-// inside tmux, they can't be told from tmux's answers to the program's own.
-// They're counted in [Program.da1Pending] instead.
+// connection, still change how images are drawn. Inside tmux with
+// extended-keys they don't come as answers, but as key presses: the check
+// turned modifyOtherKeys back on when it ended. Late DA1 answers don't
+// change how images are drawn: inside tmux, they can't be told from tmux's
+// answers to the program's own. They're counted in [Program.da1Owed]
+// instead.
 func (p *Program) imageReply(msg Msg) {
 	q := &p.imgQuery
 	running := q.state == imageQueryRunning
@@ -232,13 +265,25 @@ func (p *Program) noteDA1Requests(raw string) {
 	p.da1Pending.Add(int64(n))
 }
 
-// da1Answered records that a DA1 request counted in [Program.da1Pending] was
-// answered.
+// da1Answered records that a DA1 request counted in [Program.da1Pending] or
+// [Program.da1Owed] was answered. The program's requests come first: their
+// answers always come, while the image check's late ones may not, so a lost
+// one can't leave the program waiting for an answer it already got.
 func (p *Program) da1Answered() {
+	if !decrement(&p.da1Pending) {
+		decrement(&p.da1Owed)
+	}
+}
+
+// decrement takes one from n unless it's 0, and reports whether it did.
+func decrement(n *atomic.Int64) bool {
 	for {
-		n := p.da1Pending.Load()
-		if n <= 0 || p.da1Pending.CompareAndSwap(n, n-1) {
-			return
+		v := n.Load()
+		if v <= 0 {
+			return false
+		}
+		if n.CompareAndSwap(v, v-1) {
+			return true
 		}
 	}
 }
@@ -270,7 +315,7 @@ func (p *Program) finishImageQuery() {
 	if owed := q.da1Want - q.da1; owed > 0 {
 		// The answers may still come, so they're read before the terminal
 		// is handed on, see [Program.drainQueryReplies].
-		p.da1Pending.Add(int64(owed))
+		p.da1Owed.Add(int64(owed))
 		p.noteQuery()
 	}
 	if multiplexer(p.environ) == muxTmux && q.da1 < 2 {

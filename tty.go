@@ -193,8 +193,10 @@ func (p *Program) drainQueryReplies(ctx context.Context) []Msg {
 		return nil
 	}
 	// The image check tells its answer from its own, which matters when the
-	// answer only comes after the drain gave up.
+	// answer only comes after the drain gave up. The image check's own late
+	// answers are waited for once: inside tmux, they may never come.
 	p.da1Pending.Add(1)
+	defer p.da1Owed.Store(0)
 
 	cr, err := uv.NewCancelReader(p.input)
 	if err != nil {
@@ -224,7 +226,7 @@ func (p *Program) drainQueryReplies(ctx context.Context) []Msg {
 		case ev := <-eventc:
 			if _, ok := ev.(uv.PrimaryDeviceAttributesEvent); ok {
 				p.da1Answered()
-				if p.da1Pending.Load() <= 0 {
+				if p.da1Pending.Load() <= 0 && p.da1Owed.Load() <= 0 {
 					// Every earlier reply has been read.
 					cancel()
 				}

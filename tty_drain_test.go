@@ -257,21 +257,41 @@ func TestDrainQueryRepliesOwedByImageCheck(t *testing.T) {
 	p := NewProgram(nil, WithInput(r), WithOutput(slow))
 	p.ttyInput = r
 	p.ttyOutput = w
-	p.da1Pending.Store(1)
+	p.da1Owed.Store(1)
 	p.noteQuery()
 	if _, err := io.WriteString(w, "\x1b[?62;4c"); err != nil { // the late one
 		t.Fatal(err)
 	}
 
 	p.drainQueryReplies(t.Context())
-	if n := p.da1Pending.Load(); n != 0 {
-		t.Fatalf("%d DA1 answers pending", n)
+	if n, m := p.da1Pending.Load(), p.da1Owed.Load(); n != 0 || m != 0 {
+		t.Fatalf("DA1 answers pending: %d, owed: %d", n, m)
 	}
+	time.Sleep(100 * time.Millisecond) // for an answer left unread to come
 	if _, err := io.WriteString(w, "abc"); err != nil {
 		t.Fatal(err)
 	}
 	if got := readAvailable(t, p.input, time.Second); got != "abc" {
 		t.Fatalf("expected next reader to get %q, got %q", "abc", got)
+	}
+}
+
+// An answer the image check ended without may never come, as when tmux runs
+// in mosh, which drops passthrough. One drain waits for it, and the ones
+// after don't.
+func TestDrainQueryRepliesLostAnswerOfImageCheck(t *testing.T) {
+	p, _, _ := newDrainTestProgram(t)
+	p.da1Owed.Store(1)
+	for i, slow := range []bool{true, false} {
+		p.noteQuery()
+		start := time.Now()
+		p.drainQueryReplies(t.Context())
+		if took := time.Since(start); took >= queryDrainTimeout != slow {
+			t.Errorf("drain %d took %s", i, took)
+		}
+		if n, m := p.da1Pending.Load(), p.da1Owed.Load(); n != 0 || m != 0 {
+			t.Errorf("drain %d: DA1 answers pending: %d, owed: %d", i, n, m)
+		}
 	}
 }
 

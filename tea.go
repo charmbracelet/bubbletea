@@ -607,10 +607,12 @@ type Program struct {
 
 	// da1Pending counts the primary device attributes (DA1) requests written
 	// for anyone but the image check that haven't been answered: the
-	// program's own, sent with [Raw], the one [Program.drainQueryReplies]
-	// sends, and the image check's once it ended without their answers. See
-	// [Program.imageReply].
+	// program's own, sent with [Raw], and the one [Program.drainQueryReplies]
+	// sends. See [Program.imageReply].
 	da1Pending atomic.Int64
+	// da1Owed counts the image check's DA1 requests it ended without the
+	// answers of. Inside tmux, they may never come, so a drain forgets them.
+	da1Owed atomic.Int64
 
 	// modes keeps track of terminal modes that have been enabled or disabled.
 	ignoreSignals uint32
@@ -952,6 +954,10 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 
 			case requestImageSupportMsg:
 				p.startImageQuery(true)
+
+			case imagePassthroughMsg:
+				p.imagePassthrough(msg)
+				continue
 
 			case imageQueryTimeoutMsg:
 				p.finishImageQuery()

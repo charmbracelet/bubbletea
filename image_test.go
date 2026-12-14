@@ -1281,14 +1281,22 @@ func TestImageCheckHoldsModifyOtherKeys(t *testing.T) {
 	// The check ends without answers, which keeps images as they're drawn.
 	r.setImageCaps(imageCaps{protocol: ImageProtocolHalfBlocks, tmux: true})
 
+	// The first frame is drawn while tmux is asked about passthrough.
 	p.render(imageSupportModel{})
+	p.flushFrame()
+	mustNotContain(t, "first frame", out.String(), "\x1bPtmux;")
+	out.Reset()
+
+	answerTmuxProbe(t, p, true)
+	r.render(NewView("in between"))
 	p.flushFrame()
 	s := out.String()
 	out.Reset()
 	if off, query := strings.Index(s, ansi.ResetModifyOtherKeys), strings.Index(s, "\x1bPtmux;"); off < 0 || off > query {
 		t.Errorf("modifyOtherKeys off at %d, passthrough at %d: %q", off, query, s)
 	}
-	mustNotContain(t, "first frame", s, ansi.SetModifyOtherKeys2)
+	mustContain(t, "frame in between", s, "in between")
+	mustNotContain(t, "frame in between", s, ansi.SetModifyOtherKeys2)
 
 	p.finishImageQuery()
 	p.flushFrame()
@@ -1307,23 +1315,23 @@ func TestImageSupportLateAnswers(t *testing.T) {
 		WithEnvironment([]string{"TERM=tmux-256color", "TMUX=/tmp/tmux"}),
 		WithColorProfile(colorprofile.TrueColor),
 	)
-	p.tmuxPassthrough = func(uv.Environ) (bool, bool) { return true, true }
 	p.startImageQuery(false)
+	answerTmuxProbe(t, p, true)
 	p.imageReply(uv.PrimaryDeviceAttributesEvent{1, 2, 4}) // tmux
 	p.finishImageQuery()                                   // the timeout
 	if got := p.imgQuery.protocol; got != ImageProtocolHalfBlocks {
 		t.Fatalf("protocol %s before the terminal tmux runs in answered", got)
 	}
-	pending := func(want int64) {
+	pending := func(program, check int64) {
 		t.Helper()
-		if n := p.da1Pending.Load(); n != want {
-			t.Fatalf("%d DA1 answers pending, want %d", n, want)
+		if n, m := p.da1Pending.Load(), p.da1Owed.Load(); n != program || m != check {
+			t.Fatalf("DA1 answers pending: %d for the program, %d for the check; want %d and %d", n, m, program, check)
 		}
 	}
-	pending(1)
+	pending(0, 1)
 
 	p.noteDA1Requests(ansi.RequestPrimaryDeviceAttributes) // the program's
-	pending(2)
+	pending(1, 1)
 	p.imageReply(uv.KittyGraphicsEvent{Options: kitty.Options{ID: kittyQueryID}, Payload: []byte("OK")})
 	p.imageReply(TerminalVersionMsg{Name: "kitty(0.40.0)"})
 	if got := p.imgQuery.protocol; got != ImageProtocolKitty {
@@ -1333,9 +1341,57 @@ func TestImageSupportLateAnswers(t *testing.T) {
 	if got := p.imgQuery.protocol; got != ImageProtocolKitty {
 		t.Fatalf("protocol %s after a late DA1 answer", got)
 	}
-	pending(1)
+	pending(0, 1)
 	p.imageReply(uv.PrimaryDeviceAttributesEvent{1, 2, 4}) // tmux, to the program
-	pending(0)
+	pending(0, 0)
+}
+
+// answerTmuxProbe hands the image check what tmux said of passthrough, as
+// the event loop does.
+func answerTmuxProbe(t *testing.T, p *Program, allowed bool) {
+	t.Helper()
+	select {
+	case msg := <-p.msgs:
+		if _, ok := msg.(imagePassthroughMsg); !ok {
+			t.Fatalf("got %#v, want tmux's answer", msg)
+		}
+		p.imagePassthrough(imagePassthroughMsg{allowed: allowed})
+	case <-time.After(5 * time.Second):
+		t.Fatal("tmux wasn't asked")
+	}
+}
+
+// The event loop doesn't wait for tmux to say whether it allows passthrough.
+func TestImageCheckAsksTmuxAside(t *testing.T) {
+	t.Parallel()
+	var out bytes.Buffer
+	p := NewProgram(imageSupportModel{},
+		WithContext(t.Context()),
+		WithInput(&bytes.Buffer{}),
+		WithOutput(&out),
+		WithEnvironment([]string{"TERM=tmux-256color", "TMUX=/tmp/tmux"}),
+	)
+	release := make(chan struct{})
+	p.tmuxPassthrough = func(uv.Environ) (bool, bool) {
+		<-release
+		return false, true
+	}
+	started := make(chan struct{})
+	go func() {
+		p.startImageQuery(false)
+		close(started)
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("the check waited for tmux")
+	}
+	close(release)
+	answerTmuxProbe(t, p, false)
+	_ = p.flush()
+	if s := out.String(); !strings.Contains(s, ansi.RequestPrimaryDeviceAttributes) || strings.Contains(s, "\x1bPtmux;") {
+		t.Fatalf("the check's queries, none through passthrough: %q", s)
+	}
 }
 
 // tmux tells whether the pane allows passthrough, and nothing when it can't
