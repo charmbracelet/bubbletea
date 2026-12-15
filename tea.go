@@ -646,6 +646,12 @@ type Program struct {
 	notifyProto  notifyProtocol
 	notifyClicks bool // the terminal said it reports clicks
 	notifyCount  int  // used to make OSC 99 IDs unique
+	// The notification support check, run once the program first sends a
+	// notification or asks for [NotificationSupportMsg].
+	notifyQuery   notifyQueryState
+	notifyTimer   *time.Timer
+	notifyPending []Notification // held until the check picks a protocol
+	notifyAnswer  bool           // the program asked for NotificationSupportMsg
 
 	// IDs of notifications that report clicks, closed when the terminal is
 	// released. Guarded by notifyMu since Kill may release it concurrently.
@@ -940,15 +946,24 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 			case notificationMsg:
 				p.notify(Notification(msg))
 
+			case requestNotificationSupportMsg:
+				p.startNotifyQuery(true)
+
 			case notificationQueryReplyMsg:
 				p.notifyProto, p.notifyClicks = notifyOSC99, msg.clicks
-				go p.Send(p.notificationSupport())
+				p.notifySupportChanged()
+
+			case notifyQueryTimeoutMsg:
+				if p.notifyQuery == notifyQueryRunning {
+					p.finishNotifyQuery()
+				}
+				continue
 
 			case TerminalVersionMsg:
 				p.imageReply(msg)
 				if p.notifyProto == notifyNone {
 					if p.notifyProto = notifyProtocolFromVersion(msg.Name); p.notifyProto != notifyNone {
-						go p.Send(p.notificationSupport())
+						p.notifySupportChanged()
 					}
 				}
 
@@ -1052,6 +1067,10 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 func (p *Program) render(model Model) {
 	if p.renderer != nil {
 		view := model.View()
+		if !view.ReportFocus {
+			// Reports stopped, so the last one may be stale.
+			p.focusKnown = false
+		}
 		if len(view.Images) > 0 {
 			p.startImageQuery(false)
 		}
@@ -1335,13 +1354,13 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 	// Send the environment variables used by the program.
 	go p.Send(EnvMsg(p.environ))
 
-	// Pick a notification protocol from the environment. Terminal replies to
-	// the queries below may upgrade it. See [notifyProtocolFromEnv].
+	// Pick a notification protocol from the environment. The terminal's
+	// replies to the support check may upgrade it. See [notifyProtocolFromEnv].
 	p.notifyProto = notifyProtocolFromEnv(p.environ)
 	p.notifyClicks = p.notifyProto == notifyOSC99
 	p.notifyCount = 0
+	p.resetNotifyQuery()
 	p.focusKnown, p.focused = false, false
-	go p.Send(p.notificationSupport())
 
 	// Init the input reader and initial model.
 	model := p.initialModel
@@ -1361,16 +1380,6 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 		// it once we get the response.
 		p.executeQuery(ansi.RequestModeSynchronizedOutput +
 			ansi.RequestModeUnicodeCore)
-
-		// Ask whether the terminal supports Kitty-style notifications, and
-		// for its name if the environment didn't tell us anything.
-		if canQueryNotifications(p.environ) {
-			q := ansi.DesktopNotification("", "i="+notifyQueryID, "p=?")
-			if p.notifyProto == notifyNone {
-				q += ansi.RequestNameVersion
-			}
-			p.executeQuery(q)
-		}
 	}
 
 	// Initialize the program.

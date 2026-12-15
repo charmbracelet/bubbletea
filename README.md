@@ -313,9 +313,12 @@ case buildDoneMsg:
 
 Bubble Tea picks the right escape sequence for the terminal: Kitty's OSC 99,
 the OSC 777 used by Ghostty, WezTerm, foot, urxvt and VTE terminals, or
-iTerm2's OSC 9 (also Windows Terminal). It asks the terminal at startup and
-falls back to environment variables such as `TERM_PROGRAM`. Where nothing is
-supported, `Notify` does nothing and prints nothing. Inside tmux the
+iTerm2's OSC 9. Windows Terminal shows OSC 777 notifications from version 1.26
+when `compatibility.allowOSC777` is turned on in its settings. Bubble Tea goes
+by environment variables such as `TERM_PROGRAM`, and asks the terminal only
+when the first notification is sent, so programs that never notify send
+nothing extra. Use `tea.RequestNotificationSupport` to find out ahead of time.
+Where nothing is supported, `Notify` does nothing and prints nothing. Inside tmux the
 notification is passed through to the outer terminal, which needs
 `set -g allow-passthrough on`.
 

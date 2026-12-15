@@ -28,7 +28,7 @@ func TestNotifyProtocolFromEnv(t *testing.T) {
 		"vte":               {[]string{"TERM=xterm-256color", "VTE_VERSION=7600"}, notifyOSC777},
 		"iterm2":            {[]string{"TERM_PROGRAM=iTerm.app"}, notifyOSC9},
 		"iterm2 over ssh":   {[]string{"LC_TERMINAL=iTerm2"}, notifyOSC9},
-		"windows terminal":  {[]string{"WT_SESSION=abc"}, notifyOSC9},
+		"windows terminal":  {[]string{"WT_SESSION=abc"}, notifyOSC777},
 		"kitty beats iterm": {[]string{"TERM=xterm-kitty", "LC_TERMINAL=iTerm2"}, notifyOSC99},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -209,26 +209,44 @@ func TestTranslateNotificationReply(t *testing.T) {
 }
 
 type notifyModel struct {
-	cmds []Cmd
-	msgs []Msg
+	cmds        []Cmd
+	support     []NotificationSupportMsg
+	waitSupport bool // quit on NotificationSupportMsg instead of after cmds
+	reportFocus bool
 }
 
-func (m *notifyModel) Init() Cmd { return Sequence(append(m.cmds, Quit)...) }
+// reportFocusMsg sets View.ReportFocus in notifyModel.
+type reportFocusMsg bool
+
+func (m *notifyModel) Init() Cmd {
+	if m.waitSupport {
+		return Sequence(m.cmds...)
+	}
+	return Sequence(append(m.cmds, Quit)...)
+}
 
 func (m *notifyModel) Update(msg Msg) (Model, Cmd) {
-	switch msg.(type) {
+	switch msg := msg.(type) {
 	case NotificationSupportMsg:
-		m.msgs = append(m.msgs, msg)
+		m.support = append(m.support, msg)
+		if m.waitSupport {
+			return m, Quit
+		}
+	case reportFocusMsg:
+		m.reportFocus = bool(msg)
 	}
 	return m, nil
 }
 
-func (m *notifyModel) View() View { return NewView("hi") }
+func (m *notifyModel) View() View {
+	v := NewView("hi")
+	v.ReportFocus = m.reportFocus
+	return v
+}
 
-func runNotifyProgram(t *testing.T, env []string, cmds ...Cmd) (string, *notifyModel) {
+func runNotifyModel(t *testing.T, m *notifyModel, env []string) string {
 	t.Helper()
 	var out bytes.Buffer
-	m := &notifyModel{cmds: cmds}
 	p := NewProgram(m,
 		WithInput(&bytes.Buffer{}),
 		WithOutput(&out),
@@ -237,13 +255,20 @@ func runNotifyProgram(t *testing.T, env []string, cmds ...Cmd) (string, *notifyM
 	if _, err := p.Run(); err != nil {
 		t.Fatal(err)
 	}
-	return out.String(), m
+	return out.String()
+}
+
+func runNotifyProgram(t *testing.T, env []string, cmds ...Cmd) string {
+	t.Helper()
+	return runNotifyModel(t, &notifyModel{cmds: cmds}, env)
 }
 
 func TestProgramNotify(t *testing.T) {
 	t.Parallel()
 	focus := func() Msg { return FocusMsg{} }
 	blur := func() Msg { return BlurMsg{} }
+	reportOn := func() Msg { return reportFocusMsg(true) }
+	reportOff := func() Msg { return reportFocusMsg(false) }
 	unfocused := SendNotification(Notification{Title: "Done", OnlyWhenUnfocused: true})
 	const osc9 = "\x1b]9;Done\a"
 
@@ -252,19 +277,32 @@ func TestProgramNotify(t *testing.T) {
 		cmds []Cmd
 		want bool
 	}{
-		"supported":               {[]string{"TERM_PROGRAM=iTerm.app"}, []Cmd{Notify("Done", "")}, true},
-		"unsupported":             {[]string{"TERM=xterm"}, []Cmd{Notify("Done", "")}, false},
-		"unfocused, focus known":  {[]string{"TERM_PROGRAM=iTerm.app"}, []Cmd{focus, unfocused}, false},
-		"unfocused, blurred":      {[]string{"TERM_PROGRAM=iTerm.app"}, []Cmd{blur, unfocused}, true},
-		"unfocused, focus unsure": {[]string{"TERM_PROGRAM=iTerm.app"}, []Cmd{unfocused}, true},
+		"supported":                  {[]string{"TERM_PROGRAM=iTerm.app"}, []Cmd{Notify("Done", "")}, true},
+		"unsupported":                {[]string{"TERM=xterm"}, []Cmd{Notify("Done", "")}, false},
+		"unfocused, focus known":     {[]string{"TERM_PROGRAM=iTerm.app"}, []Cmd{reportOn, focus, unfocused}, false},
+		"unfocused, blurred":         {[]string{"TERM_PROGRAM=iTerm.app"}, []Cmd{reportOn, blur, unfocused}, true},
+		"unfocused, focus unsure":    {[]string{"TERM_PROGRAM=iTerm.app"}, []Cmd{unfocused}, true},
+		"unfocused, reporting off":   {[]string{"TERM_PROGRAM=iTerm.app"}, []Cmd{focus, unfocused}, true},
+		"unfocused, reporting ended": {[]string{"TERM_PROGRAM=iTerm.app"}, []Cmd{reportOn, focus, reportOff, unfocused}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			out, _ := runNotifyProgram(t, tc.env, tc.cmds...)
+			out := runNotifyProgram(t, tc.env, tc.cmds...)
 			if got := strings.Contains(out, osc9); got != tc.want {
 				t.Errorf("notification sent = %v, want %v; output %q", got, tc.want, out)
 			}
 		})
+	}
+}
+
+func TestProgramNotifyHeldUntilReply(t *testing.T) {
+	t.Parallel()
+	version := func() Msg { return TerminalVersionMsg{Name: "WezTerm 20240203"} }
+	out := runNotifyProgram(t, []string{"TERM=xterm"}, Notify("Done", ""), version)
+	const osc777 = "\x1b]777;notify;Done;\a"
+	query := strings.Index(out, "\x1b]99;i=bubbletea:p=?;\a\x1b[>q")
+	if sent := strings.Index(out, osc777); query < 0 || sent < query {
+		t.Errorf("want the query, then the held notification; output %q", out)
 	}
 }
 
@@ -281,32 +319,49 @@ func TestProgramNotificationSupportMsg(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			_, m := runNotifyProgram(t, tc.env)
-			if len(m.msgs) != 1 || m.msgs[0] != tc.want {
-				t.Errorf("got %#v, want [%#v]", m.msgs, tc.want)
+			m := &notifyModel{cmds: []Cmd{RequestNotificationSupport}, waitSupport: true}
+			runNotifyModel(t, m, tc.env)
+			if len(m.support) != 1 || m.support[0] != tc.want {
+				t.Errorf("got %#v, want [%#v]", m.support, tc.want)
 			}
 		})
+	}
+}
+
+func TestProgramNoNotificationSupportMsgUnasked(t *testing.T) {
+	t.Parallel()
+	m := &notifyModel{cmds: []Cmd{Notify("Done", "")}}
+	runNotifyModel(t, m, []string{"TERM=xterm-kitty"})
+	if len(m.support) != 0 {
+		t.Errorf("got %#v, want none", m.support)
 	}
 }
 
 func TestProgramNotificationQuery(t *testing.T) {
 	t.Parallel()
 	const query = "\x1b]99;i=bubbletea:p=?;\a"
+	request := RequestNotificationSupport
+	notify := Notify("Done", "")
 	for name, tc := range map[string]struct {
 		env       []string
+		cmds      []Cmd
 		wantQuery bool
 		wantXTVer bool
 	}{
-		"unknown terminal": {[]string{"TERM=xterm"}, true, true},
-		"known terminal":   {[]string{"TERM_PROGRAM=WezTerm"}, true, false},
-		"linux console":    {[]string{"TERM=linux"}, false, false},
-		"tmux":             {[]string{"TERM=tmux-256color", "TMUX=x"}, false, false},
+		"never notifies":            {[]string{"TERM=xterm"}, nil, false, false},
+		"unknown terminal, notify":  {[]string{"TERM=xterm"}, []Cmd{notify}, true, true},
+		"unknown terminal, request": {[]string{"TERM=xterm"}, []Cmd{request}, true, true},
+		"known terminal, notify":    {[]string{"TERM_PROGRAM=WezTerm"}, []Cmd{notify}, false, false},
+		"known terminal, request":   {[]string{"TERM_PROGRAM=WezTerm"}, []Cmd{request}, true, false},
+		"asked twice":               {[]string{"TERM=xterm"}, []Cmd{request, notify, request}, true, true},
+		"linux console":             {[]string{"TERM=linux"}, []Cmd{request}, false, false},
+		"tmux":                      {[]string{"TERM=tmux-256color", "TMUX=x"}, []Cmd{request}, false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			out, _ := runNotifyProgram(t, tc.env)
-			if got := strings.Contains(out, query); got != tc.wantQuery {
-				t.Errorf("OSC 99 query sent = %v, want %v", got, tc.wantQuery)
+			out := runNotifyProgram(t, tc.env, tc.cmds...)
+			if got := strings.Count(out, query); got > 1 || (got == 1) != tc.wantQuery {
+				t.Errorf("OSC 99 query sent %d times, want %v", got, tc.wantQuery)
 			}
 			if got := strings.Contains(out, query+"\x1b[>q"); got != tc.wantXTVer {
 				t.Errorf("XTVERSION query sent = %v, want %v", got, tc.wantXTVer)
@@ -317,7 +372,7 @@ func TestProgramNotificationQuery(t *testing.T) {
 
 func TestProgramClosesClickableNotifications(t *testing.T) {
 	t.Parallel()
-	out, _ := runNotifyProgram(t, []string{"TERM=xterm-kitty"},
+	out := runNotifyProgram(t, []string{"TERM=xterm-kitty"},
 		SendNotification(Notification{Title: "Done", ID: "job-7"}),
 		SendNotification(Notification{Title: "Again", ID: "job-7"}),
 		Notify("No ID", ""),

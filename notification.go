@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	uv "github.com/charmbracelet/ultraviolet"
@@ -16,8 +17,8 @@ import (
 //
 // Bubble Tea picks the escape sequence the terminal understands. On terminals
 // without notification support, Notify does nothing and prints nothing, so
-// there is no need to check support first. See [NotificationSupportMsg] if you
-// want to know anyway.
+// there is no need to check support first. See [RequestNotificationSupport]
+// if you want to know anyway.
 //
 // The title may be empty, in which case the body is shown on its own. If both
 // are empty, nothing is sent.
@@ -117,8 +118,8 @@ type Notification struct {
 	// OnlyWhenUnfocused shows the notification only if the user isn't looking
 	// at the terminal window. Kitty-style terminals decide this themselves.
 	// Elsewhere Bubble Tea uses the focus state reported by [FocusMsg] and
-	// [BlurMsg], so set [View.ReportFocus]; while the focus state is unknown
-	// the notification is shown.
+	// [BlurMsg], so set [View.ReportFocus]. While focus reporting is off or
+	// the focus state is unknown, the notification is shown.
 	//
 	// Example:
 	//
@@ -179,10 +180,30 @@ type NotificationClickedMsg struct {
 	ID string
 }
 
+// RequestNotificationSupport is a command that asks the terminal whether it
+// can show desktop notifications. The answer arrives as a
+// [NotificationSupportMsg]. You don't need it to send notifications: the first
+// one starts the same check.
+//
+// Example:
+//
+//	```go
+//	func (m model) Init() tea.Cmd {
+//	    return tea.RequestNotificationSupport
+//	}
+//	```
+func RequestNotificationSupport() Msg {
+	return requestNotificationSupportMsg{}
+}
+
+// requestNotificationSupportMsg is the internal message behind
+// [RequestNotificationSupport].
+type requestNotificationSupportMsg struct{}
+
 // NotificationSupportMsg tells the program whether the terminal can show
-// desktop notifications. It's sent when the program starts, and again if a
-// reply from the terminal changes the answer. You don't need to handle it:
-// [Notify] is a no-op where notifications are not supported.
+// desktop notifications. It's sent in answer to [RequestNotificationSupport],
+// and again if a later reply from the terminal changes the answer. You don't
+// need it: [Notify] is a no-op where notifications are not supported.
 //
 // Example:
 //
@@ -201,10 +222,26 @@ type NotificationSupportMsg struct {
 type notificationMsg Notification
 
 // notificationQueryReplyMsg is the terminal's answer to the OSC 99 support
-// query sent at startup.
+// query.
 type notificationQueryReplyMsg struct {
 	clicks bool
 }
+
+// notifyQueryTimeoutMsg ends the notification support check when the
+// terminal doesn't answer.
+type notifyQueryTimeoutMsg struct{}
+
+// notifyQueryTimeout is how long to wait for the terminal to answer the
+// notification support check.
+const notifyQueryTimeout = time.Second
+
+type notifyQueryState int
+
+const (
+	notifyQueryIdle notifyQueryState = iota
+	notifyQueryRunning
+	notifyQueryDone
+)
 
 // notifyProtocol is the escape sequence family used to send notifications.
 type notifyProtocol int
@@ -216,7 +253,7 @@ const (
 	notifyOSC99                 // Kitty style: title, body, IDs, clicks.
 )
 
-// notifyQueryID is the ID of the OSC 99 support query sent at startup.
+// notifyQueryID is the ID of the OSC 99 support query.
 const notifyQueryID = "bubbletea"
 
 // notifyMaxPayload is the largest OSC 99 title or body Kitty accepts in one
@@ -225,13 +262,18 @@ const notifyMaxPayload = 2048
 
 // Notification protocol detection order:
 //
-//  1. A reply to the OSC 99 query (p=?) sent at startup. The terminal says it
-//     supports OSC 99, which is the richest protocol, so it always wins.
+//  1. A reply to the OSC 99 query (p=?). The terminal says it supports OSC 99,
+//     which is the richest protocol, so it always wins.
 //  2. Environment variables, checked by [notifyProtocolFromEnv]. These are
-//     known before any reply arrives, so a notification sent from Init still
-//     works, and many survive inside tmux and over SSH.
+//     known before any reply arrives, and many survive inside tmux and over
+//     SSH.
 //  3. The XTVERSION reply, only queried when the environment gave no answer.
 //  4. Otherwise notifications are not supported and nothing is sent.
+//
+// The terminal is only asked once the program sends its first notification
+// with no protocol known yet, or calls [RequestNotificationSupport], so
+// programs that never notify send no queries. Notifications sent while the
+// check runs are held until it ends.
 //
 // Only one protocol is ever used for a notification, so it never shows twice.
 
@@ -250,10 +292,10 @@ func notifyProtocolFromEnv(env uv.Environ) notifyProtocol {
 		termProg == "WezTerm" || has("WEZTERM_EXECUTABLE"),
 		strings.HasPrefix(termName, "foot"),
 		strings.HasPrefix(termName, "rxvt-unicode"),
-		has("VTE_VERSION"):
+		has("VTE_VERSION"),
+		has("WT_SESSION"): // Windows Terminal 1.26+, with allowOSC777 on
 		return notifyOSC777
-	case termProg == "iTerm.app" || env.Getenv("LC_TERMINAL") == "iTerm2",
-		has("WT_SESSION"):
+	case termProg == "iTerm.app" || env.Getenv("LC_TERMINAL") == "iTerm2":
 		return notifyOSC9
 	}
 	return notifyNone
@@ -454,8 +496,81 @@ func (p *Program) notificationSupport() NotificationSupportMsg {
 	}
 }
 
-// notify writes the escape sequence for n, unless it should be skipped.
+// startNotifyQuery asks the terminal how it shows notifications, once. When
+// answer is set, the program gets a [NotificationSupportMsg] when the check
+// ends, or right away if it already has.
+func (p *Program) startNotifyQuery(answer bool) {
+	p.notifyAnswer = p.notifyAnswer || answer
+	switch p.notifyQuery {
+	case notifyQueryIdle:
+	case notifyQueryRunning:
+		return
+	case notifyQueryDone:
+		if answer {
+			go p.Send(p.notificationSupport())
+		}
+		return
+	}
+	if p.disableInput || p.disableRenderer ||
+		!shouldQuerySynchronizedOutput(p.environ) || !canQueryNotifications(p.environ) {
+		p.finishNotifyQuery()
+		return
+	}
+	p.notifyQuery = notifyQueryRunning
+	q := ansi.DesktopNotification("", "i="+notifyQueryID, "p=?")
+	if p.notifyProto == notifyNone {
+		q += ansi.RequestNameVersion
+	}
+	p.executeQuery(q)
+	p.notifyTimer = time.AfterFunc(notifyQueryTimeout, func() {
+		p.Send(notifyQueryTimeoutMsg{})
+	})
+}
+
+// finishNotifyQuery ends the support check, sends the notifications held
+// during it, and answers the program if it asked.
+func (p *Program) finishNotifyQuery() {
+	if p.notifyTimer != nil {
+		p.notifyTimer.Stop()
+		p.notifyTimer = nil
+	}
+	p.notifyQuery = notifyQueryDone
+	pending := p.notifyPending
+	p.notifyPending = nil
+	for _, n := range pending {
+		p.notify(n)
+	}
+	if p.notifyAnswer {
+		go p.Send(p.notificationSupport())
+	}
+}
+
+// resetNotifyQuery resets the support check without sending anything.
+func (p *Program) resetNotifyQuery() {
+	if p.notifyTimer != nil {
+		p.notifyTimer.Stop()
+	}
+	p.notifyTimer, p.notifyQuery, p.notifyPending, p.notifyAnswer = nil, notifyQueryIdle, nil, false
+}
+
+// notifySupportChanged is called when a terminal reply picked a protocol.
+func (p *Program) notifySupportChanged() {
+	switch {
+	case p.notifyQuery == notifyQueryRunning:
+		p.finishNotifyQuery()
+	case p.notifyAnswer:
+		go p.Send(p.notificationSupport())
+	}
+}
+
+// notify writes the escape sequence for n, unless it should be skipped. With
+// no protocol known yet, n is held until the support check ends.
 func (p *Program) notify(n Notification) {
+	if p.notifyProto == notifyNone && p.notifyQuery != notifyQueryDone {
+		p.notifyPending = append(p.notifyPending, n)
+		p.startNotifyQuery(false)
+		return
+	}
 	if n.OnlyWhenUnfocused && p.focusKnown && p.focused {
 		return
 	}
