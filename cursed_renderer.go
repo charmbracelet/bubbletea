@@ -843,6 +843,10 @@ func (s *cursedRenderer) render(v View) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if v.Cursor != nil {
+		c := *v.Cursor
+		v.Cursor = &c
+	}
 	// Keep our own copy of the arguments, so a model that reuses its slice
 	// can't change what we last reported.
 	if pr := v.ProgramResume; pr != nil {

@@ -325,6 +325,28 @@ func TestCursedRenderer_viewColorChanges(t *testing.T) {
 	}
 }
 
+func TestCursedRenderer_reusedCursor(t *testing.T) {
+	t.Parallel()
+
+	term := newTestEmulator(10, 3)
+	t.Cleanup(func() { _ = term.Close() })
+	r := newCursedRenderer(term, []string{"TERM=xterm-256color"}, 10, 3)
+	r.start()
+
+	v := NewView("hello")
+	v.Cursor = NewCursor(0, 0)
+	for _, x := range []int{1, 3} {
+		v.Cursor.X = x
+		r.render(v)
+		if _, err := r.flush(false); err != nil {
+			t.Fatal(err)
+		}
+		if got := term.CursorPosition().X; got != x {
+			t.Fatalf("cursor at column %d, want %d", got, x)
+		}
+	}
+}
+
 func assertInOrder(t *testing.T, got string, wants ...string) {
 	t.Helper()
 	rest := got
