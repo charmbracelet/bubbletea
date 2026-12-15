@@ -1346,6 +1346,68 @@ func TestImageSupportLateAnswers(t *testing.T) {
 	pending(0, 0)
 }
 
+// Late Kitty and name answers only update the protocol when the check ended
+// before all expected DA1 answers arrived (timed out). Once a terminal layer
+// such as Windows ConPTY answers DA1 and ends the check, forwarded answers that
+// arrive afterward must not override it (#1934).
+func TestImageSupportLateAnswersIgnoredAfterDA1(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name    string
+		timeout bool
+		reply   func(*Program)
+		want    ImageProtocol
+	}{
+		{
+			name: "late WezTerm XTVERSION after DA1 is ignored",
+			reply: func(p *Program) {
+				p.imageReply(TerminalVersionMsg{Name: "WezTerm 20240203"})
+			},
+			want: ImageProtocolHalfBlocks,
+		},
+		{
+			name: "late Kitty OK and XTVERSION after DA1 are ignored",
+			reply: func(p *Program) {
+				p.imageReply(uv.KittyGraphicsEvent{Options: kitty.Options{ID: kittyQueryID}, Payload: []byte("OK")})
+				p.imageReply(TerminalVersionMsg{Name: "kitty(0.40.0)"})
+			},
+			want: ImageProtocolHalfBlocks,
+		},
+		{
+			name:    "late WezTerm XTVERSION after timeout upgrades",
+			timeout: true,
+			reply: func(p *Program) {
+				p.imageReply(TerminalVersionMsg{Name: "WezTerm 20240203"})
+			},
+			want: ImageProtocolITerm2,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			p := NewProgram(imageSupportModel{},
+				WithContext(t.Context()),
+				WithInput(&bytes.Buffer{}),
+				WithOutput(io.Discard),
+				WithEnvironment([]string{"TERM=xterm-256color"}),
+				WithColorProfile(colorprofile.TrueColor),
+			)
+			p.startImageQuery(false)
+			if tt.timeout {
+				p.finishImageQuery()
+			} else {
+				p.imageReply(uv.PrimaryDeviceAttributesEvent{62, 22})
+			}
+			if got := p.imgQuery.protocol; got != ImageProtocolHalfBlocks {
+				t.Fatalf("initial protocol = %s, want %s", got, ImageProtocolHalfBlocks)
+			}
+			tt.reply(p)
+			if got := p.imgQuery.protocol; got != tt.want {
+				t.Fatalf("protocol after late answer = %s, want %s", got, tt.want)
+			}
+		})
+	}
+}
+
 // answerTmuxProbe hands the image check what tmux said of passthrough, as
 // the event loop does.
 func answerTmuxProbe(t *testing.T, p *Program, allowed bool) {

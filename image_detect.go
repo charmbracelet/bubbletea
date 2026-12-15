@@ -201,24 +201,27 @@ func tmuxPassthrough(env uv.Environ) (allowed, known bool) {
 // answered.
 //
 // Kitty and name answers that come after the check ended, e.g. over a slow
-// connection, still change how images are drawn. Inside tmux with
-// extended-keys they don't come as answers, but as key presses: the check
-// turned modifyOtherKeys back on when it ended. Late DA1 answers don't
-// change how images are drawn: inside tmux, they can't be told from tmux's
-// answers to the program's own. They're counted in [Program.da1Owed]
-// instead.
+// connection, still change how images are drawn when the check timed out
+// before receiving all expected DA1 replies (q.da1 < q.da1Want). Once all
+// expected DA1 replies have arrived, late answers are ignored so replies
+// forwarded through an intermediate layer such as Windows ConPTY cannot
+// override the completed check. Inside tmux with extended-keys they don't come
+// as answers, but as key presses: the check turned modifyOtherKeys back on when
+// it ended. Late DA1 answers don't change how images are drawn: inside tmux,
+// they can't be told from tmux's answers to the program's own. They're counted
+// in [Program.da1Owed] instead.
 func (p *Program) imageReply(msg Msg) {
 	q := &p.imgQuery
 	running := q.state == imageQueryRunning
 	switch msg := msg.(type) {
 	case uv.KittyGraphicsEvent:
-		if msg.Options.ID == kittyQueryID {
+		if msg.Options.ID == kittyQueryID && (q.state != imageQueryDone || q.da1 < q.da1Want) {
 			q.answered = q.answered || running
 			q.kitty = q.kitty || string(msg.Payload) == "OK"
 			p.pickImageProtocol()
 		}
 	case TerminalVersionMsg:
-		if !strings.HasPrefix(strings.ToLower(msg.Name), "tmux") {
+		if !strings.HasPrefix(strings.ToLower(msg.Name), "tmux") && (q.state != imageQueryDone || q.da1 < q.da1Want) {
 			q.name = msg.Name
 			p.pickImageProtocol()
 		}
