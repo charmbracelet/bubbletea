@@ -2,6 +2,7 @@ package tea
 
 import (
 	"bytes"
+	"encoding/base64"
 	"strings"
 	"testing"
 
@@ -99,6 +100,23 @@ func TestNotificationSequence(t *testing.T) {
 			n:    Notification{Title: "Done", ID: "job-7", OnlyWhenUnfocused: true, Urgency: UrgencyHigh},
 			want: "\x1b]99;i=job-7:e=1:a=focus,report:o=unfocused:u=2;RG9uZQ==\a",
 		},
+		"osc99 icon": {
+			proto: notifyOSC99,
+			n:     Notification{Title: "Done", Body: "ok", Icon: []byte("png")},
+			want: "\x1b]99;i=bubbletea-1:e=1:d=0;RG9uZQ==\a" +
+				"\x1b]99;i=bubbletea-1:e=1:p=body:d=0;b2s=\a" +
+				"\x1b]99;i=bubbletea-1:e=1:p=icon;cG5n\a",
+		},
+		"osc99 icon without body": {
+			proto: notifyOSC99,
+			n:     Notification{Title: "Done", Icon: []byte("png")},
+			want: "\x1b]99;i=bubbletea-1:e=1:d=0;RG9uZQ==\a" +
+				"\x1b]99;i=bubbletea-1:e=1:p=icon;cG5n\a",
+		},
+		"osc777 ignores icon": {
+			proto: notifyOSC777, n: Notification{Title: "Done", Icon: []byte("png")},
+			want: "\x1b]777;notify;Done;\a",
+		},
 		"osc99 low urgency": {
 			proto: notifyOSC99,
 			n:     Notification{Title: "Done", Urgency: UrgencyLow},
@@ -160,6 +178,21 @@ func TestNotificationEscaping(t *testing.T) {
 				t.Errorf("control characters leaked: %q", got)
 			}
 		})
+	}
+}
+
+func TestNotificationIconChunks(t *testing.T) {
+	icon := bytes.Repeat([]byte{0xff}, notifyMaxPayload*2+1)
+	got := notificationSequence(notifyOSC99, Notification{Title: "Done", Icon: icon}, "x", false, nil)
+
+	full := base64.StdEncoding.EncodeToString(icon[:notifyMaxPayload])
+	last := base64.StdEncoding.EncodeToString(icon[notifyMaxPayload*2:])
+	want := "\x1b]99;i=x:e=1:d=0;RG9uZQ==\a" +
+		"\x1b]99;i=x:e=1:p=icon:d=0;" + full + "\a" +
+		"\x1b]99;i=x:e=1:p=icon:d=0;" + full + "\a" +
+		"\x1b]99;i=x:e=1:p=icon;" + last + "\a"
+	if got != want {
+		t.Errorf("icon not sent in %d byte chunks:\ngot  %q\nwant %q", notifyMaxPayload, got, want)
 	}
 }
 

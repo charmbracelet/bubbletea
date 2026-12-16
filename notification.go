@@ -138,6 +138,20 @@ type Notification struct {
 	//  tea.Notification{Title: "Disk full", Urgency: tea.UrgencyHigh}
 	//  ```
 	Urgency Urgency
+
+	// Icon is a PNG, JPEG, or GIF image shown with the notification, ideally
+	// 256x256. Only Kitty-style terminals show it; elsewhere it's ignored. It's
+	// sent with every notification, so keep it small.
+	//
+	// Example:
+	//
+	//  ```go
+	//  //go:embed icon.png
+	//  var icon []byte
+	//
+	//  tea.Notification{Title: "Done", Icon: icon}
+	//  ```
+	Icon []byte
 }
 
 // Urgency is how important a [Notification] is. Desktops may use it to decide
@@ -361,8 +375,19 @@ func notificationSequence(proto notifyProtocol, n Notification, id string, click
 		} else {
 			clicks = false
 		}
-		meta := []string{"i=" + id, "e=1"}
+		// Parts sent after the title, each in its own sequence. Every
+		// sequence but the last has d=0 so the terminal waits for the rest.
+		type part struct{ kind, data string }
+		var rest []part
 		if body != "" {
+			rest = append(rest, part{"body", encodeNotificationText(body)})
+		}
+		for chunk := range slices.Chunk(n.Icon, notifyMaxPayload) {
+			rest = append(rest, part{"icon", base64.StdEncoding.EncodeToString(chunk)})
+		}
+
+		meta := []string{"i=" + id, "e=1"}
+		if len(rest) > 0 {
 			meta = append(meta, "d=0")
 		}
 		if clicks {
@@ -379,8 +404,12 @@ func notificationSequence(proto notifyProtocol, n Notification, id string, click
 		case UrgencyNormal:
 		}
 		seq = ansi.DesktopNotification(encodeNotificationText(title), meta...)
-		if body != "" {
-			seq += ansi.DesktopNotification(encodeNotificationText(body), "i="+id, "e=1", "p=body")
+		for i, p := range rest {
+			partMeta := []string{"i=" + id, "e=1", "p=" + p.kind}
+			if i < len(rest)-1 {
+				partMeta = append(partMeta, "d=0")
+			}
+			seq += ansi.DesktopNotification(p.data, partMeta...)
 		}
 	default:
 		return ""
