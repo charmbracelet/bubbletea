@@ -113,7 +113,7 @@ func (p *Program) exec(c ExecCommand, fn ExecCallback) {
 		p.renderer.clearView()
 	}
 
-	if err := p.releaseTerminal(false); err != nil {
+	if err := p.handOffTerminal(false); err != nil {
 		// If we can't release input, abort.
 		if fn != nil {
 			go p.Send(fn(err))
@@ -135,7 +135,7 @@ func (p *Program) exec(c ExecCommand, fn ExecCallback) {
 
 	// Execute system command.
 	if err := c.Run(); err != nil {
-		_ = p.RestoreTerminal() // also try to restore the terminal.
+		_ = p.takeBackTerminal() // also try to restore the terminal.
 		if fn != nil {
 			go p.Send(fn(err))
 		}
@@ -143,7 +143,7 @@ func (p *Program) exec(c ExecCommand, fn ExecCallback) {
 	}
 
 	// Have the program re-capture input.
-	err := p.RestoreTerminal()
+	err := p.takeBackTerminal()
 	if fn != nil {
 		go p.Send(fn(err))
 	}
