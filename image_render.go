@@ -284,6 +284,7 @@ func (s *cursedRenderer) drawImageCells(gone []*screenImage, switchScreen bool) 
 						}),
 						Width: 1,
 						Style: uv.Style{Fg: e.fg, Bg: s.cellBg(x, y)},
+						Link:  s.cellLink(x, y),
 					})
 				}
 			}
@@ -292,6 +293,7 @@ func (s *cursedRenderer) drawImageCells(gone []*screenImage, switchScreen bool) 
 				for x := e.vis.Min.X; x < e.vis.Max.X; x++ {
 					c := imageCell
 					c.Style.Bg = s.cellBg(x, y)
+					c.Link = s.cellLink(x, y)
 					s.cellbuf.SetCell(x, y, &c)
 				}
 			}
@@ -317,6 +319,15 @@ func (s *cursedRenderer) cellBg(x, y int) color.Color {
 	return nil
 }
 
+// cellLink returns the hyperlink of a cell of the screen buffer. Images keep
+// it, so a link under an image still works where the terminal allows.
+func (s *cursedRenderer) cellLink(x, y int) uv.Link {
+	if c := s.cellbuf.CellAt(x, y); c != nil {
+		return c.Link
+	}
+	return uv.Link{}
+}
+
 // eraseImage erases the cells of an image on screen to the background of the
 // text under it. The text renderer leaves the pen reset, and so does this.
 func (s *cursedRenderer) eraseImage(e *screenImage) {
@@ -324,12 +335,19 @@ func (s *cursedRenderer) eraseImage(e *screenImage) {
 	for y := r.Min.Y; y < r.Max.Y; y++ {
 		for x := r.Min.X; x < r.Max.X; {
 			bg := e.bgAt(s, x, y)
+			link := s.cellLink(x, y)
 			n := 1
-			for x+n < r.Max.X && colorEqual(e.bgAt(s, x+n, y), bg) {
+			for x+n < r.Max.X && colorEqual(e.bgAt(s, x+n, y), bg) && s.cellLink(x+n, y) == link {
 				n++
 			}
 			s.scr.MoveTo(x, y)
-			if bg != nil {
+			if link.URL != "" {
+				// Erasing would drop the link, so linked cells are written as blanks.
+				st := uv.ConvertStyle(uv.Style{Bg: bg}, s.profile)
+				_, _ = s.scr.WriteString(st.String() + ansi.SetHyperlink(link.URL, link.Params) +
+					strings.Repeat(" ", n) + ansi.ResetHyperlink() + ansi.ResetStyle)
+				s.scr.SetPosition(x+n, y)
+			} else if bg != nil {
 				st := uv.ConvertStyle(uv.Style{Bg: bg}, s.profile)
 				_, _ = s.scr.WriteString(st.String() + ansi.EraseCharacter(n) + ansi.ResetStyle)
 			} else {
@@ -503,7 +521,7 @@ func (s *cursedRenderer) drawHalfBlocks(e *screenImage) {
 		// Without colors, half blocks would only show their shape.
 		for y := e.vis.Min.Y; y < e.vis.Max.Y; y++ {
 			for x := e.vis.Min.X; x < e.vis.Max.X; x++ {
-				s.cellbuf.SetCell(x, y, &uv.Cell{Content: " ", Width: 1, Style: uv.Style{Bg: e.bgAt(s, x, y)}})
+				s.cellbuf.SetCell(x, y, &uv.Cell{Content: " ", Width: 1, Style: uv.Style{Bg: e.bgAt(s, x, y)}, Link: s.cellLink(x, y)})
 			}
 		}
 		return
@@ -513,6 +531,7 @@ func (s *cursedRenderer) drawHalfBlocks(e *screenImage) {
 		for x := e.vis.Min.X; x < e.vis.Max.X; x++ {
 			cx, cy := x-e.vis.Min.X+e.off.X, 2*(y-e.vis.Min.Y+e.off.Y)
 			c := halfBlockCell(canvas.NRGBAAt(cx, cy), canvas.NRGBAAt(cx, cy+1), e.bgAt(s, x, y))
+			c.Link = s.cellLink(x, y)
 			s.cellbuf.SetCell(x, y, &c)
 		}
 	}
