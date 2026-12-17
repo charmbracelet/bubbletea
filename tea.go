@@ -1352,7 +1352,7 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 	// (#1898). A real kill (Kill, or a canceled context) still skips the
 	// final render and flush.
 	interrupted := errors.Is(err, ErrInterrupted)
-	killed := (p.externalCtx.Err() != nil || p.ctx.Err() != nil || err != nil) && !interrupted
+	killed := p.externalCtx.Err() != nil || p.ctx.Err() != nil || (err != nil && !interrupted)
 	if killed {
 		if err == nil && p.externalCtx.Err() != nil {
 			// Return also as context error the cancellation of an external context.
@@ -1370,6 +1370,11 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 		// Graceful shutdown of the program (not killed):
 		// Ensure we rendered the final state of the model.
 		p.render(model)
+		if interrupted {
+			// Keep the old contract: Ctrl+C surfaces as ErrProgramKilled
+			// wrapping ErrInterrupted, so errors.Is catches both.
+			err = fmt.Errorf("%w: %w", ErrProgramKilled, err)
+		}
 	}
 
 	// Restore terminal state.

@@ -403,8 +403,9 @@ func TestRendererInterruptWhileParked(t *testing.T) {
 	mark := h.out.Len()
 	h.setView(func(v *View) { v.Content = "last" })
 	h.p.Send(runCmdMsg{cmd: Interrupt})
-	if err := h.waitDone(); !errors.Is(err, ErrInterrupted) {
-		t.Errorf("Run returned %v, want ErrInterrupted", err)
+	err := h.waitDone()
+	if !errors.Is(err, ErrInterrupted) || !errors.Is(err, ErrProgramKilled) {
+		t.Errorf("Run returned %v, want ErrProgramKilled wrapping ErrInterrupted", err)
 	}
 	if !strings.Contains(h.out.since(mark), "last") {
 		t.Error("final frame not drawn on interrupt")
