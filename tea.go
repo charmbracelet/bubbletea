@@ -1029,7 +1029,12 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 				p.imageResize(msg)
 
 			case windowSizeMsg:
-				go p.checkResize()
+				ch := make(chan struct{})
+				p.handlers.add(ch)
+				go func() {
+					defer close(ch)
+					p.checkResize()
+				}()
 
 			case requestCursorPosMsg:
 				p.executeQuery(ansi.RequestCursorPositionReport)
