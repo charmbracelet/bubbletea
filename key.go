@@ -2,6 +2,7 @@ package tea
 
 import (
 	"fmt"
+	"unicode"
 
 	uv "github.com/charmbracelet/ultraviolet"
 )
@@ -368,4 +369,25 @@ func (k Key) String() string {
 // "shift+ctrl+alt+a".
 func (k Key) Keystroke() string {
 	return uv.Key(k).Keystroke()
+}
+
+// Shortcut returns a key binding with Shift folded into a reported shifted
+// punctuation, symbol, or digit. For example, Alt+Shift+/ with a shifted code
+// of '?' and Alt+? both return "alt+?". Other modifiers remain in the result.
+//
+// Set [KeyboardEnhancements.ReportAlternateKeys] to receive shifted codes
+// from supported terminals. When no shifted symbol is available, Shortcut
+// uses the key data that the terminal reported.
+func (k Key) Shortcut() string {
+	shifted := k.ShiftedCode
+	if k.Mod&ModShift != 0 && shifted != k.Code &&
+		(unicode.IsPunct(shifted) || unicode.IsSymbol(shifted) || unicode.IsNumber(shifted)) {
+		k.Code = shifted
+		k.BaseCode = 0
+		k.Mod &^= ModShift
+	}
+	if k.Mod&(ModCtrl|ModAlt|ModMeta|ModHyper|ModSuper) != 0 {
+		return k.Keystroke()
+	}
+	return k.String()
 }
