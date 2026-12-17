@@ -27,6 +27,6 @@ func (p *Program) listenForResize(done chan struct{}) {
 		case <-sig:
 		}
 
-		p.checkResize()
+		p.sendWindowSize(p.windowSize())
 	}
 }

@@ -1058,7 +1058,7 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 				p.imageResize(msg)
 
 			case windowSizeMsg:
-				go p.checkResize()
+				go p.sendWindowSize(p.windowSize())
 
 			case requestCursorPosMsg:
 				p.executeQuery(ansi.RequestCursorPositionReport)
@@ -1785,7 +1785,7 @@ func (p *Program) RestoreTerminal() error {
 	// process was at the foreground, in which case we may not have received
 	// SIGWINCH. Detect any size change now and propagate the new size as
 	// needed.
-	go p.checkResize()
+	go p.sendWindowSize(p.windowSize())
 
 	// Flush queued commands.
 	return p.flush()

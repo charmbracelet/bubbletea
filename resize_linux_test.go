@@ -3,6 +3,8 @@ package tea
 import (
 	"context"
 	"io"
+	"os"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -90,5 +92,67 @@ func TestResizeDuringExec(t *testing.T) {
 		WithEnvironment([]string{"TERM=xterm-256color", "SSH_TTY=/dev/pts/0"}))
 	if _, err := p.Run(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// slowSizeTerminal is a terminal that takes a while to give its file
+// descriptor once, after it is armed.
+type slowSizeTerminal struct {
+	*os.File
+	armed atomic.Bool
+	done  atomic.Bool
+}
+
+func (f *slowSizeTerminal) Fd() uintptr {
+	if f.armed.CompareAndSwap(true, false) {
+		time.Sleep(300 * time.Millisecond)
+		f.done.Store(true)
+	}
+	return f.File.Fd()
+}
+
+type armCommand struct {
+	shortExecCommand
+	out *slowSizeTerminal
+}
+
+func (c armCommand) Run() error { c.out.armed.Store(true); return nil }
+
+type cmdModel struct{ cmd Cmd }
+
+func (m cmdModel) Init() Cmd               { return m.cmd }
+func (m cmdModel) Update(Msg) (Model, Cmd) { return m, nil }
+func (cmdModel) View() View                { return NewView("") }
+
+// The caller may close the terminal as soon as Run returns, so nothing may
+// still be reading its size then.
+func TestRunWaitsForWindowSize(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		cmd  func(*slowSizeTerminal) Cmd
+	}{
+		{"request", func(out *slowSizeTerminal) Cmd {
+			return func() Msg { out.armed.Store(true); return RequestWindowSize() }
+		}},
+		{"exec", func(out *slowSizeTerminal) Cmd {
+			return Exec(armCommand{out: out}, nil)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			pts := openPty(t)
+			out := &slowSizeTerminal{File: pts}
+			p := NewProgram(cmdModel{Sequence(tc.cmd(out), Quit)}, WithContext(ctx), WithInput(pts), WithOutput(out),
+				WithEnvironment([]string{"TERM=xterm-256color", "SSH_TTY=/dev/pts/0"}))
+			if _, err := p.Run(); err != nil {
+				t.Fatal(err)
+			}
+			if !out.done.Load() {
+				t.Error("Run returned before the window size was read")
+			}
+		})
 	}
 }
