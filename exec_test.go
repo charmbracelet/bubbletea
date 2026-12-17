@@ -59,7 +59,7 @@ func TestTeaExec(t *testing.T) {
 		expectErr bool
 	}
 
-	// TODO: add more tests for windows
+	// TODO: add more tests for windows and plan9
 	tests := []test{
 		{
 			name:      "invalid command",
@@ -68,7 +68,7 @@ func TestTeaExec(t *testing.T) {
 		},
 	}
 
-	if runtime.GOOS != "windows" {
+	if runtime.GOOS != "windows" && runtime.GOOS != "plan9" {
 		tests = append(tests, []test{
 			{
 				name:      "true",
