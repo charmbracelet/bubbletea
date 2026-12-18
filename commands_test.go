@@ -27,6 +27,22 @@ func TestTick(t *testing.T) {
 	}
 }
 
+func TestTickStartsWhenInvoked(t *testing.T) {
+	t.Parallel()
+	cmd := Tick(100*time.Millisecond, func(t time.Time) Msg {
+		return "tick"
+	})
+	// The timer should not run while the command is merely being held.
+	time.Sleep(150 * time.Millisecond)
+	start := time.Now()
+	if msg := cmd(); msg != "tick" {
+		t.Fatalf("expected a msg tick but got %v", msg)
+	}
+	if elapsed := time.Since(start); elapsed < 50*time.Millisecond {
+		t.Fatalf("tick fired after %v, the timer started before the command was invoked", elapsed)
+	}
+}
+
 func TestBatch(t *testing.T) {
 	t.Parallel()
 	testMultipleCommands[BatchMsg](t, Batch)
