@@ -903,6 +903,35 @@ func TestImagesClipRect(t *testing.T) {
 	it.golden()
 }
 
+// Scrolling a picture behind a fixed clip changes the visible pixels even
+// when the image covers exactly the same cells.
+func TestImagesScrollBehindClip(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		protocol ImageProtocol
+		seq      string
+	}{
+		{ImageProtocolSixel, sixelSeq},
+		{ImageProtocolITerm2, iterm2Seq},
+	} {
+		t.Run(tt.protocol.String(), func(t *testing.T) {
+			t.Parallel()
+			it := newImageTest(t, tt.protocol, 10, 3)
+			clip := image.Rect(1, 0, 3, 2)
+			img := Image{Image: testPicture(8, 16), Width: 4, Height: 4, Clip: &clip}
+			mustContain(t, "draw", it.frame("draw", imageView(img)), tt.seq)
+
+			img.Y--
+			mustContain(t, "scroll up", it.frame("scroll up", imageView(img)), tt.seq)
+			img.X--
+			mustContain(t, "scroll left", it.frame("scroll left", imageView(img)), tt.seq)
+			v := imageView(img)
+			v.Content += "!"
+			mustNotContain(t, "only text changed", it.frame("only text changed", v), tt.seq)
+		})
+	}
+}
+
 // Images with the same picture and box share one upload, so a picture cut
 // into pieces around other content is sent once.
 func TestImagesSharedPicture(t *testing.T) {
