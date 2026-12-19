@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
+	term "github.com/charmbracelet/x/term"
 )
 
 type ctxImplodeMsg struct {
@@ -1117,5 +1118,39 @@ func TestTeaRunReturnsPrintWriteError(t *testing.T) {
 	_, err := NewProgram(m, WithInput(nil), WithOutput(printFailWriter{})).Run()
 	if err == nil || !strings.Contains(err.Error(), "broken pipe") {
 		t.Fatalf("expected the print's write error, got %v", err)
+	}
+}
+
+// fakeTTY satisfies term.File without needing a real file descriptor, so the
+// test also runs on wasm targets where os.Pipe is unavailable.
+type fakeTTY struct{}
+
+func (fakeTTY) Read(p []byte) (int, error)  { return 0, io.EOF }
+func (fakeTTY) Write(p []byte) (int, error) { return len(p), nil }
+func (fakeTTY) Close() error                { return nil }
+func (fakeTTY) Fd() uintptr                 { return 0 }
+
+func TestMapNewline(t *testing.T) {
+	ttyIn := fakeTTY{}
+	ttyOut := fakeTTY{}
+
+	tests := []struct {
+		name      string
+		ttyInput  term.File
+		ttyOutput term.File
+		want      bool
+	}{
+		{"remote session without a local tty", nil, nil, true},
+		{"local tty input", ttyIn, nil, false},
+		{"local tty output", nil, ttyOut, false},
+		{"local tty input and output", ttyIn, ttyOut, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := mapNewline(tt.ttyInput, tt.ttyOutput); got != tt.want {
+				t.Errorf("mapNewline(%v, %v) = %v, want %v", tt.ttyInput, tt.ttyOutput, got, tt.want)
+			}
+		})
 	}
 }

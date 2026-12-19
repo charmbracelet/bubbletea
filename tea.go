@@ -32,7 +32,6 @@ import (
 	"log"
 	"os"
 	"os/signal"
-	"runtime"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -1323,14 +1322,10 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 			)
 			r.setLogger(p.logger)
 			r.setNoInput(p.disableInput)
-			// XXX: This breaks many things especially when we want the output
-			// to be compatible with terminals that are not necessary a TTY.
-			// This was originally done to work around a Wish emulated-pty
-			// issue where when a PTY session is detected, and we don't
-			// allocate a real PTY, the terminal settings (Termios and WinCon)
-			// don't change and the we end up working in cooked mode instead of
-			// raw mode. See issue #1572.
-			mapNl := runtime.GOOS != "windows" && p.ttyInput == nil
+			// Whether a bare newline also returns the carriage depends on who
+			// translates it: a local TTY in raw mode does not, while the pty
+			// layer of a remote session (e.g. Wish) does. See #1572 and #1564.
+			mapNl := mapNewline(p.ttyInput, p.ttyOutput)
 			r.setOptimizations(p.useHardTabs, p.useBackspace, mapNl)
 			r.onQuery = p.noteQuery
 			p.renderer = r
@@ -1851,4 +1846,13 @@ func (p *Program) stopRenderer(kill bool) {
 	}
 
 	p.keepWriteErr(p.renderer.close())
+}
+
+// mapNewline reports whether the terminal is expected to translate a bare line
+// feed into a carriage return plus line feed. When neither input nor output is
+// a local TTY the app is talking to a remote terminal (for example an SSH
+// session), whose pty layer performs that translation. A local TTY, on the
+// other hand, is in raw mode and leaves a line feed alone.
+func mapNewline(ttyInput, ttyOutput term.File) bool {
+	return ttyInput == nil && ttyOutput == nil
 }
