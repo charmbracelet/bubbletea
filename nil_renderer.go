@@ -63,3 +63,6 @@ func (nilRenderer) reportsProgramResume() bool { return false }
 
 // setImageCaps implements the Renderer interface.
 func (nilRenderer) setImageCaps(imageCaps) {}
+
+// holdModifyOtherKeys implements the Renderer interface.
+func (nilRenderer) holdModifyOtherKeys(bool) {}

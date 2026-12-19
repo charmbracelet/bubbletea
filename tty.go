@@ -34,6 +34,8 @@ func (p *Program) initTerminal() error {
 // restoreTerminalState restores the terminal to the state prior to running the
 // Bubble Tea program.
 func (p *Program) restoreTerminalState() error {
+	p.closeClickableNotifications()
+
 	// Flush queued commands.
 	p.keepWriteErr(p.flush())
 
@@ -172,8 +174,9 @@ const queryReplyWindow = time.Second
 // [ExecProcess], or the shell once the program exits (#1590).
 //
 // It sends a Primary Device Attributes (DA1) request and reads input until
-// the terminal answers it. Terminals answer requests in order, so by then
-// every earlier reply has been read. Nothing is drained when the last query
+// the terminal answers it and every earlier DA1 request still waiting for its
+// answer. Terminals answer requests in order, so by then every earlier reply
+// has been read. Nothing is drained when the last query
 // was sent long enough ago for its reply to have been read already.
 func (p *Program) drainQueryReplies(ctx context.Context) []Msg {
 	last := p.lastQuery.Swap(0)
@@ -192,8 +195,10 @@ func (p *Program) drainQueryReplies(ctx context.Context) []Msg {
 		return nil
 	}
 	// The image check tells its answer from its own, which matters when the
-	// answer only comes after the drain gave up.
+	// answer only comes after the drain gave up. The image check's own late
+	// answers are waited for once: inside tmux, they may never come.
 	p.da1Pending.Add(1)
+	defer p.da1Owed.Store(0)
 
 	cr, err := uv.NewCancelReader(p.input)
 	if err != nil {
@@ -222,9 +227,11 @@ func (p *Program) drainQueryReplies(ctx context.Context) []Msg {
 		select {
 		case ev := <-eventc:
 			if _, ok := ev.(uv.PrimaryDeviceAttributesEvent); ok {
-				// Every earlier reply has been read.
 				p.da1Answered()
-				cancel()
+				if p.da1Pending.Load() <= 0 && p.da1Owed.Load() <= 0 {
+					// Every earlier reply has been read.
+					cancel()
+				}
 				continue
 			}
 			events = append(events, ev)

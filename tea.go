@@ -610,6 +610,9 @@ type Program struct {
 	// program's own, sent with [Raw], and the one [Program.drainQueryReplies]
 	// sends. See [Program.imageReply].
 	da1Pending atomic.Int64
+	// da1Owed counts the image check's DA1 requests it ended without the
+	// answers of. Inside tmux, they may never come, so a drain forgets them.
+	da1Owed atomic.Int64
 
 	// modes keeps track of terminal modes that have been enabled or disabled.
 	ignoreSignals uint32
@@ -636,6 +639,27 @@ type Program struct {
 	imageProtocol ImageProtocol
 	// imgQuery is the check of how the terminal draws images.
 	imgQuery imageQuery
+	// tmuxPassthrough replaces [tmuxPassthrough] in tests.
+	tmuxPassthrough func(uv.Environ) (allowed, known bool)
+
+	// Desktop notification state. Only touched by the event loop and Run.
+	notifyProto  notifyProtocol
+	notifyClicks bool // the terminal said it reports clicks
+	notifyCount  int  // used to make OSC 99 IDs unique
+	// The notification support check, run once the program first sends a
+	// notification or asks for [NotificationSupportMsg].
+	notifyQuery   notifyQueryState
+	notifyTimer   *time.Timer
+	notifyPending []Notification // held until the check picks a protocol
+	notifyAnswer  bool           // the program asked for NotificationSupportMsg
+
+	// IDs of notifications that report clicks, closed when the terminal is
+	// released. Guarded by notifyMu since Kill may release it concurrently.
+	notifyMu        sync.Mutex
+	notifyClickable []string
+
+	// Last focus state reported by the terminal, if any.
+	focusKnown, focused bool
 
 	mu sync.Mutex
 }
@@ -919,6 +943,36 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 			case setClipboardMsg:
 				p.execute(ansi.SetSystemClipboard(string(msg)))
 
+			case notificationMsg:
+				p.notify(Notification(msg))
+
+			case requestNotificationSupportMsg:
+				p.startNotifyQuery(true)
+
+			case notificationQueryReplyMsg:
+				p.notifyProto, p.notifyClicks = notifyOSC99, msg.clicks
+				p.notifySupportChanged()
+
+			case notifyQueryTimeoutMsg:
+				if p.notifyQuery == notifyQueryRunning {
+					p.finishNotifyQuery()
+				}
+				continue
+
+			case TerminalVersionMsg:
+				p.imageReply(msg)
+				if p.notifyProto == notifyNone {
+					if p.notifyProto = notifyProtocolFromVersion(msg.Name); p.notifyProto != notifyNone {
+						p.notifySupportChanged()
+					}
+				}
+
+			case FocusMsg:
+				p.focusKnown, p.focused = true, true
+
+			case BlurMsg:
+				p.focusKnown, p.focused = true, false
+
 			case readPrimaryClipboardMsg:
 				p.executeQuery(ansi.RequestPrimaryClipboard)
 
@@ -950,12 +1004,16 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 			case requestImageSupportMsg:
 				p.startImageQuery(true)
 
+			case imagePassthroughMsg:
+				p.imagePassthrough(msg)
+				continue
+
 			case imageQueryTimeoutMsg:
 				p.finishImageQuery()
 				continue
 
 			case uv.KittyGraphicsEvent, uv.PrimaryDeviceAttributesEvent, uv.CellSizeEvent,
-				uv.PixelSizeEvent, TerminalVersionMsg:
+				uv.PixelSizeEvent:
 				p.imageReply(msg)
 
 			case BatchMsg:
@@ -1009,6 +1067,10 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 func (p *Program) render(model Model) {
 	if p.renderer != nil {
 		view := model.View()
+		if !view.ReportFocus {
+			// Reports stopped, so the last one may be stale.
+			p.focusKnown = false
+		}
 		if len(view.Images) > 0 {
 			p.startImageQuery(false)
 		}
@@ -1169,6 +1231,10 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 		p.writeErr = nil
 		p.writeErrMu.Unlock()
 		p.imgQuery = imageQuery{}
+		if p.renderer != nil {
+			// A check the last run didn't finish may still hold it.
+			p.renderer.holdModifyOtherKeys(false)
+		}
 	}
 	p.ranOnce = true
 
@@ -1287,6 +1353,14 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 
 	// Send the environment variables used by the program.
 	go p.Send(EnvMsg(p.environ))
+
+	// Pick a notification protocol from the environment. The terminal's
+	// replies to the support check may upgrade it. See [notifyProtocolFromEnv].
+	p.notifyProto = notifyProtocolFromEnv(p.environ)
+	p.notifyClicks = p.notifyProto == notifyOSC99
+	p.notifyCount = 0
+	p.resetNotifyQuery()
+	p.focusKnown, p.focused = false, false
 
 	// Init the input reader and initial model.
 	model := p.initialModel
