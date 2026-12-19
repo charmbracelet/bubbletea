@@ -1531,6 +1531,13 @@ func (p *Program) noteQuery() {
 	p.lastQuery.Store(time.Now().UnixNano())
 }
 
+// hasQueuedOutput reports whether there is output waiting for the next flush.
+func (p *Program) hasQueuedOutput() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.outputBuf.Len() > 0
+}
+
 // flush flushes the output buffer to the program output.
 func (p *Program) flush() error {
 	p.mu.Lock()
@@ -1782,7 +1789,11 @@ func (p *Program) startRenderer() {
 					// there is, as it would without the wake. A tick with
 					// nothing to draw doesn't count as a frame, or a change
 					// would always wait for the next tick.
-					if parked {
+					//
+					// Only start the ticker again if there is something for
+					// that tick to flush, or a message that leaves the view
+					// as it was would cost an idle wakeup each.
+					if parked && (p.renderer.changed() || p.hasQueuedOutput()) {
 						parked = false
 						ticker.Reset(framerate)
 					}

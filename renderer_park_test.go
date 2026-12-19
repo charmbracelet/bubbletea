@@ -387,3 +387,42 @@ func TestRendererCapsFlushesOfUnchangedViews(t *testing.T) {
 		t.Errorf("flushed %d times in %v at %d FPS for messages that changed nothing, want at most %d", flushes, took, fps, most)
 	}
 }
+
+// A wake with nothing to draw or flush leaves the ticker stopped, so messages
+// that change nothing don't cost an idle tick each.
+func TestRendererStaysParkedOnUnchangedWake(t *testing.T) {
+	t.Parallel()
+
+	h := newParkHarness(t, 60)
+	h.waitOutput(0, 5*time.Second, "first")
+	h.waitParked()
+
+	n := h.r.count()
+	for range 20 {
+		h.setView(func(*View) {})
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(10 * h.frame)
+	if ticks := h.r.count() - n; ticks != 0 {
+		t.Errorf("messages that changed nothing ticked a parked renderer %d times, want 0", ticks)
+	}
+
+	// The renderer still wakes for a change afterwards.
+	mark := h.out.Len()
+	h.setView(func(v *View) { v.Content = "second" })
+	h.waitOutput(mark, 2*time.Second, "second")
+}
+
+// Output queued by execute is flushed after the renderer parks, even though
+// the view did not change.
+func TestRendererFlushesQueuedOutputWhileParked(t *testing.T) {
+	t.Parallel()
+
+	h := newParkHarness(t, 60)
+	h.waitOutput(0, 5*time.Second, "first")
+	h.waitParked()
+
+	mark := h.out.Len()
+	h.p.execute("\x1b]2;queued\x07")
+	h.waitOutput(mark, 2*time.Second, "\x1b]2;queued\x07")
+}
