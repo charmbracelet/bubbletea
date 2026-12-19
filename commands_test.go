@@ -27,6 +27,44 @@ func TestTick(t *testing.T) {
 	}
 }
 
+func TestTickStartsWhenInvoked(t *testing.T) {
+	t.Parallel()
+	cmd := Tick(100*time.Millisecond, func(t time.Time) Msg {
+		return "tick"
+	})
+	// The timer should not run while the command is merely being held.
+	time.Sleep(150 * time.Millisecond)
+	start := time.Now()
+	if msg := cmd(); msg != "tick" {
+		t.Fatalf("expected a msg tick but got %v", msg)
+	}
+	if elapsed := time.Since(start); elapsed < 50*time.Millisecond {
+		t.Fatalf("tick fired after %v, the timer started before the command was invoked", elapsed)
+	}
+}
+
+func TestEveryStartsWhenInvoked(t *testing.T) {
+	t.Parallel()
+	duration := 200 * time.Millisecond
+	cmd := Every(duration, func(t time.Time) Msg {
+		return "every"
+	})
+	// Hold the command past the boundary it would have fired on if the
+	// timer had started when the command was created.
+	time.Sleep(250 * time.Millisecond)
+	// Invoke just after a boundary so the deferred timer has most of the
+	// interval left to run instead of firing almost immediately.
+	now := time.Now()
+	time.Sleep(now.Truncate(duration).Add(duration).Add(20 * time.Millisecond).Sub(now))
+	start := time.Now()
+	if msg := cmd(); msg != "every" {
+		t.Fatalf("expected a msg every but got %v", msg)
+	}
+	if elapsed := time.Since(start); elapsed < 100*time.Millisecond {
+		t.Fatalf("every fired after %v, the timer started before the command was invoked", elapsed)
+	}
+}
+
 func TestBatch(t *testing.T) {
 	t.Parallel()
 	testMultipleCommands[BatchMsg](t, Batch)

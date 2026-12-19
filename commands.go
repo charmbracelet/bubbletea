@@ -100,10 +100,10 @@ func compactCmds[T ~[]Cmd](cmds []Cmd) Cmd {
 //
 // Every is analogous to Tick in the Elm Architecture.
 func Every(duration time.Duration, fn func(time.Time) Msg) Cmd {
-	n := time.Now()
-	d := n.Truncate(duration).Add(duration).Sub(n)
-	t := time.NewTimer(d)
 	return func() Msg {
+		n := time.Now()
+		d := n.Truncate(duration).Add(duration).Sub(n)
+		t := time.NewTimer(d)
 		ts := <-t.C
 		t.Stop()
 		for len(t.C) > 0 {
@@ -152,8 +152,8 @@ func Every(duration time.Duration, fn func(time.Time) Msg) Cmd {
 //	    return m, nil
 //	}
 func Tick(d time.Duration, fn func(time.Time) Msg) Cmd {
-	t := time.NewTimer(d)
 	return func() Msg {
+		t := time.NewTimer(d)
 		ts := <-t.C
 		t.Stop()
 		for len(t.C) > 0 {
