@@ -1419,24 +1419,35 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 		err = <-p.errs // Drain a leftover error in case eventLoop crashed.
 	}
 
-	killed := p.externalCtx.Err() != nil || p.ctx.Err() != nil || err != nil
-	if killed {
-		if err == nil && p.externalCtx.Err() != nil {
-			// Return also as context error the cancellation of an external context.
-			// This is the context the user knows about and should be able to act on.
-			err = fmt.Errorf("%w: %w", ErrProgramKilled, p.externalCtx.Err())
-		} else if err == nil && p.ctx.Err() != nil {
-			// Return only that the program was killed (not the internal mechanism).
-			// The user does not know or need to care about the internal program context.
-			err = ErrProgramKilled
-		} else {
-			// Return that the program was killed and also the error that caused it.
-			err = fmt.Errorf("%w: %w", ErrProgramKilled, err)
-		}
-	} else {
+	// An interrupt (SIGINT, or an InterruptMsg) is a user-initiated cancel,
+	// not a kill: the program must still render its final frame and flush it,
+	// exactly as on a graceful quit. Otherwise the screen keeps whatever the
+	// renderer ticker last flushed, which is nondeterministic under load
+	// (#1898). A real kill (Kill, or a canceled context) still skips the
+	// final render and flush.
+	interrupted := errors.Is(err, ErrInterrupted)
+	killed := p.externalCtx.Err() != nil || p.ctx.Err() != nil || (err != nil && !interrupted)
+	switch {
+	case !killed:
 		// Graceful shutdown of the program (not killed):
 		// Ensure we rendered the final state of the model.
 		p.render(model)
+		if interrupted {
+			// Keep the old contract: Ctrl+C surfaces as ErrProgramKilled
+			// wrapping ErrInterrupted, so errors.Is catches both.
+			err = fmt.Errorf("%w: %w", ErrProgramKilled, err)
+		}
+	case err == nil && p.externalCtx.Err() != nil:
+		// Return also as context error the cancellation of an external context.
+		// This is the context the user knows about and should be able to act on.
+		err = fmt.Errorf("%w: %w", ErrProgramKilled, p.externalCtx.Err())
+	case err == nil && p.ctx.Err() != nil:
+		// Return only that the program was killed (not the internal mechanism).
+		// The user does not know or need to care about the internal program context.
+		err = ErrProgramKilled
+	default:
+		// Return that the program was killed and also the error that caused it.
+		err = fmt.Errorf("%w: %w", ErrProgramKilled, err)
 	}
 
 	// Restore terminal state.
