@@ -16,6 +16,27 @@ func TestEvery(t *testing.T) {
 	}
 }
 
+func TestEveryFollowsLocalClock(t *testing.T) {
+	t.Parallel()
+	ist := time.FixedZone("IST", 5*60*60+30*60)
+	nst := time.FixedZone("NST", -(3*60*60 + 30*60))
+	for _, tc := range []struct {
+		now      time.Time
+		duration time.Duration
+		want     time.Duration
+	}{
+		{time.Date(2026, 12, 21, 12, 34, 20, 0, time.UTC), time.Minute, 40 * time.Second},
+		{time.Date(2026, 12, 21, 12, 10, 0, 0, time.UTC), time.Hour, 50 * time.Minute},
+		{time.Date(2026, 12, 21, 12, 10, 0, 0, ist), time.Hour, 50 * time.Minute},
+		{time.Date(2026, 12, 21, 12, 10, 0, 0, nst), time.Hour, 50 * time.Minute},
+		{time.Date(2026, 12, 21, 23, 0, 0, 0, ist), 24 * time.Hour, time.Hour},
+	} {
+		if got := untilNextTick(tc.now, tc.duration); got != tc.want {
+			t.Errorf("untilNextTick(%s, %s) = %s, want %s", tc.now.Format(time.Kitchen+" MST"), tc.duration, got, tc.want)
+		}
+	}
+}
+
 func TestTick(t *testing.T) {
 	t.Parallel()
 	expected := "tick"
