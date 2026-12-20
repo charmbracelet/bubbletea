@@ -27,6 +27,9 @@ func (p *Program) initInput() (err error) {
 	}
 
 	if f, ok := p.output.(term.File); ok && term.IsTerminal(f.Fd()) {
+		p.ttyMu.Lock()
+		defer p.ttyMu.Unlock()
+
 		p.ttyOutput = f
 	}
 
