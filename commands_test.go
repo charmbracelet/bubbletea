@@ -134,3 +134,55 @@ func TestTimerCommandReuse(t *testing.T) {
 		})
 	}
 }
+
+func TestEveryFollowsLocalClock(t *testing.T) {
+	t.Parallel()
+	ist := time.FixedZone("IST", 5*60*60+30*60)
+	nst := time.FixedZone("NST", -(3*60*60 + 30*60))
+	for _, tc := range []struct {
+		now      time.Time
+		duration time.Duration
+		want     time.Duration
+	}{
+		{time.Date(2026, 12, 21, 12, 34, 20, 0, time.UTC), time.Minute, 40 * time.Second},
+		{time.Date(2026, 12, 21, 12, 10, 0, 0, time.UTC), time.Hour, 50 * time.Minute},
+		{time.Date(2026, 12, 21, 12, 10, 0, 0, ist), time.Hour, 50 * time.Minute},
+		{time.Date(2026, 12, 21, 12, 10, 0, 0, nst), time.Hour, 50 * time.Minute},
+		{time.Date(2026, 12, 21, 23, 0, 0, 0, ist), 24 * time.Hour, time.Hour},
+	} {
+		if got := untilNextTick(tc.now, tc.duration); got != tc.want {
+			t.Errorf("untilNextTick(%s, %s) = %s, want %s", tc.now.Format(time.Kitchen+" MST"), tc.duration, got, tc.want)
+		}
+	}
+}
+
+func TestEveryAcrossClockChanges(t *testing.T) {
+	t.Parallel()
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Skip(err)
+	}
+	havana, err := time.LoadLocation("America/Havana")
+	if err != nil {
+		t.Skip(err)
+	}
+	for _, tc := range []struct {
+		now      time.Time
+		duration time.Duration
+		want     time.Time
+	}{
+		{time.Date(2026, 3, 8, 0, 30, 0, 0, ny), 24 * time.Hour, time.Date(2026, 3, 9, 0, 0, 0, 0, ny)},
+		{time.Date(2026, 11, 1, 0, 30, 0, 0, ny), 24 * time.Hour, time.Date(2026, 11, 2, 0, 0, 0, 0, ny)},
+		{time.Date(2026, 3, 8, 1, 30, 0, 0, ny), time.Hour, time.Date(2026, 3, 8, 3, 0, 0, 0, ny)},
+		{time.Date(2026, 3, 8, 1, 30, 0, 0, ny), 2 * time.Hour, time.Date(2026, 3, 8, 3, 0, 0, 0, ny)},
+		// 2:00 doesn't exist that day, and neither does midnight in Havana.
+		{time.Date(2026, 3, 8, 0, 10, 0, 0, ny), 2 * time.Hour, time.Date(2026, 3, 8, 3, 0, 0, 0, ny)},
+		{time.Date(2026, 3, 7, 12, 0, 0, 0, havana), 24 * time.Hour, time.Date(2026, 3, 8, 1, 0, 0, 0, havana)},
+		// 1:30 EDT, half an hour before 1:00 EST.
+		{time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC).In(ny), time.Hour, time.Date(2026, 11, 1, 6, 0, 0, 0, time.UTC)},
+	} {
+		if got := tc.now.Add(untilNextTick(tc.now, tc.duration)); !got.Equal(tc.want) {
+			t.Errorf("%s after %s: got %s, want %s", tc.duration, tc.now, got, tc.want)
+		}
+	}
+}
