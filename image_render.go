@@ -572,9 +572,9 @@ func (e *screenImage) overlaySeq(protocol ImageProtocol, vis uv.Rectangle, bg fu
 
 	var cells image.Rectangle // box-relative cells the sequence covers
 	if protocol == ImageProtocolSixel {
-		// Terminals draw Sixel in bands of six pixels and make room for the
-		// whole last band, which scrolls the screen at its bottom.
-		px.Max.Y -= px.Dy() % 6
+		// The picture keeps its last, partial band of six pixels: the
+		// caller keeps Sixel off the screen's last row, so the room the
+		// terminal makes for the whole band never scrolls the screen.
 		// The picture starts on a cell boundary, see fitImage.
 		cells.Min = image.Pt(px.Min.X/cw, px.Min.Y/ch)
 	} else {
