@@ -281,12 +281,16 @@ func (p *Program) fallbackDimensions(width, height int) (int, int) {
 // checkResize detects the current size of the output and informs the program
 // via a WindowSizeMsg.
 func (p *Program) checkResize() {
+	p.ttyMu.RLock()
+
 	if p.ttyOutput == nil {
 		// can't query window size
+		p.ttyMu.RUnlock()
 		return
 	}
 
 	w, h, err := term.GetSize(p.ttyOutput.Fd())
+	p.ttyMu.RUnlock()
 	if err != nil {
 		select {
 		case <-p.ctx.Done():
@@ -298,7 +302,10 @@ func (p *Program) checkResize() {
 
 	w, h = p.fallbackDimensions(w, h)
 
+	p.ttyMu.Lock()
 	p.width, p.height = w, h
+	p.ttyMu.Unlock()
+
 	p.Send(WindowSizeMsg{Width: w, Height: h})
 }
 
