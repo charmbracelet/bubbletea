@@ -181,6 +181,25 @@ func TestNotificationEscaping(t *testing.T) {
 	}
 }
 
+func BenchmarkNotificationIcon(b *testing.B) {
+	for _, tc := range []struct {
+		name string
+		size int
+	}{
+		{"none", 0},
+		{"small", 4 << 10},
+		{"large", 192 << 10},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			n := Notification{Title: "Build", Body: "Done", Icon: make([]byte, tc.size)}
+			b.ReportAllocs()
+			for b.Loop() {
+				notificationSequence(notifyOSC99, n, "x", false, nil)
+			}
+		})
+	}
+}
+
 func TestNotificationIconChunks(t *testing.T) {
 	icon := bytes.Repeat([]byte{0xff}, notifyMaxPayload*2+1)
 	got := notificationSequence(notifyOSC99, Notification{Title: "Done", Icon: icon}, "x", false, nil)

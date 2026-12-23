@@ -403,14 +403,16 @@ func notificationSequence(proto notifyProtocol, n Notification, id string, click
 			meta = append(meta, "u=2")
 		case UrgencyNormal:
 		}
-		seq = ansi.DesktopNotification(encodeNotificationText(title), meta...)
+		parts := make([]string, len(rest)+1)
+		parts[0] = ansi.DesktopNotification(encodeNotificationText(title), meta...)
 		for i, p := range rest {
 			partMeta := []string{"i=" + id, "e=1", "p=" + p.kind}
 			if i < len(rest)-1 {
 				partMeta = append(partMeta, "d=0")
 			}
-			seq += ansi.DesktopNotification(p.data, partMeta...)
+			parts[i+1] = ansi.DesktopNotification(p.data, partMeta...)
 		}
+		seq = strings.Join(parts, "")
 	default:
 		return ""
 	}
