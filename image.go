@@ -132,7 +132,7 @@ const (
 	ImageProtocolHalfBlocks
 
 	// ImageProtocolKitty draws images with the Kitty graphics protocol,
-	// supported by kitty, Ghostty and Rex.
+	// supported by kitty, Ghostty, Rex and yeoul.
 	ImageProtocolKitty
 
 	// ImageProtocolSixel draws images with Sixel graphics, supported by foot,

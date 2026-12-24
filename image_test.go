@@ -460,6 +460,8 @@ func TestChooseImageProtocol(t *testing.T) {
 		{"rex", []string{"TERM=xterm-256color", "TERM_PROGRAM=rex"}, colorprofile.TrueColor, true, false, "rex 1.0.1", ImageProtocolKitty},
 		{"rex without the kitty answer", []string{"TERM=xterm-256color", "TERM_PROGRAM=rex"}, colorprofile.TrueColor, false, false, "rex 1.0.1", ImageProtocolHalfBlocks},
 		{"tmux in rex", []string{"TERM=tmux-256color", "TMUX=/tmp/tmux", "TERM_PROGRAM=tmux"}, colorprofile.ANSI256, true, false, "rex 1.0.1", ImageProtocolKitty},
+		{"yeoul", []string{"TERM=xterm-256color"}, colorprofile.TrueColor, true, true, "yeoul 0.2.1", ImageProtocolKitty},
+		{"yeoul without the kitty answer", []string{"TERM=xterm-256color"}, colorprofile.TrueColor, false, false, "yeoul 0.2.1", ImageProtocolHalfBlocks},
 		{"rex-like name", []string{"TERM=xterm-256color"}, colorprofile.TrueColor, true, false, "rexterm 2", ImageProtocolHalfBlocks},
 		{"kitty without 256 colors", []string{"TERM=xterm-kitty"}, colorprofile.ANSI, true, false, "kitty(0.40.0)", ImageProtocolHalfBlocks},
 		{"kitty query only", []string{"TERM=xterm-256color"}, colorprofile.TrueColor, true, true, "Konsole", ImageProtocolSixel},

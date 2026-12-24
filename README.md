@@ -284,12 +284,12 @@ func (m model) View() tea.View {
 }
 ```
 
-Bubble Tea draws it the best way the terminal supports: with the Kitty
-graphics protocol in kitty, Ghostty and Rex, iTerm2 inline images in iTerm2 and
+Bubble Tea draws it the best way the terminal supports: with the Kitty graphics
+protocol in kitty, Ghostty, Rex and yeoul, iTerm2 inline images in iTerm2 and
 WezTerm, or Sixel in foot, xterm, Windows Terminal, and others. Any other
-terminal gets colored half blocks, so images show up everywhere. An image
-covers the text in its cells and is cut off at the edges of the view. To move
-it, change `X` and `Y`. To remove it, leave it out of the view.
+terminal gets colored half blocks, so images show up everywhere. An image covers
+the text in its cells and is cut off at the edges of the view. To move it,
+change `X` and `Y`. To remove it, leave it out of the view.
 
 Inside tmux, Kitty graphics go through tmux's passthrough, which needs `set -g
 allow-passthrough on`. tmux draws Sixel images itself when both it and the
