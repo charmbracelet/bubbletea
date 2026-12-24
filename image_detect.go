@@ -385,10 +385,10 @@ func (q *imageQuery) support() ImageSupportMsg {
 // chooseImageProtocol picks the best way to draw images from what the
 // terminal told about itself. In order of preference:
 //
-//   - Kitty graphics, in kitty, Ghostty and Rex, which also support the
-//     Unicode placeholders images are placed with. Other terminals answering
-//     the Kitty query don't, so they're left out. Images are placed with
-//     colored text, so it needs at least 256 colors.
+//   - Kitty graphics, in kitty, Ghostty, Rex and yeoul, which also support
+//     the Unicode placeholders images are placed with. Other terminals
+//     answering the Kitty query don't, so they're left out. Images are
+//     placed with colored text, so it needs at least 256 colors.
 //   - iTerm2 inline images, in iTerm2, WezTerm, and mintty, outside tmux:
 //     it can't place them.
 //   - Sixel, when the terminal reports it. Inside tmux, that's when both
@@ -410,7 +410,7 @@ func chooseImageProtocol(env uv.Environ, profile colorprofile.Profile, kitty, si
 		return slices.ContainsFunc(names, func(n string) bool { return strings.Contains(term, n) })
 	}
 	switch {
-	case kitty && profile >= colorprofile.ANSI256 && (is("kitty", "ghostty") || isRex(env, name)):
+	case kitty && profile >= colorprofile.ANSI256 && (is("kitty", "ghostty", "yeoul") || isRex(env, name)):
 		return ImageProtocolKitty
 	case mux == "" && is("iterm", "wezterm", "mintty"):
 		return ImageProtocolITerm2
