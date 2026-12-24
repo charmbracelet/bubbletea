@@ -2,9 +2,11 @@ package tea
 
 import (
 	"bytes"
+	"encoding/base64"
 	"fmt"
 	"image"
 	"image/color"
+	"image/png"
 	"io"
 	"os"
 	"os/exec"
@@ -166,6 +168,129 @@ func TestImagesKitty(t *testing.T) {
 		t.Errorf("grow: the old picture isn't deleted after the new one is shown: %q", s)
 	}
 	it.golden()
+}
+
+// Sixel and iTerm2 images are drawn over the text, so they're drawn again
+// only when they move or the text renderer writes over them.
+// kittyShown is what a screen cell shows of a Kitty image.
+type kittyShown struct{ id, col, row int }
+
+// kittyCells returns what the placeholders in the screen buffer show, with
+// the row and column read back from their diacritics.
+func (it *imageTest) kittyCells() map[image.Point]kittyShown {
+	it.t.Helper()
+	index := make(map[rune]int)
+	for i := range kittyMaxCells {
+		index[kitty.Diacritic(i)] = i
+	}
+	if len(index) != kittyMaxCells || kitty.Diacritic(kittyMaxCells) != kitty.Diacritic(0) {
+		it.t.Fatalf("there are not %d diacritics", kittyMaxCells)
+	}
+	cells := make(map[image.Point]kittyShown)
+	for y := range it.r.cellbuf.Height() {
+		for x := range it.r.cellbuf.Width() {
+			c := it.r.cellbuf.CellAt(x, y)
+			if r := []rune(c.Content); len(r) == 4 && r[0] == kitty.Placeholder {
+				fg, ok := c.Style.Fg.(ansi.IndexedColor)
+				if !ok {
+					it.t.Fatalf("placeholder with foreground %v", c.Style.Fg)
+				}
+				cells[image.Pt(x, y)] = kittyShown{index[r[3]]<<24 | int(fg), index[r[2]], index[r[1]]}
+			}
+		}
+	}
+	return cells
+}
+
+var kittyUploadData = regexp.MustCompile("\x1b_G([^;]*);([^\x1b]*)\x1b")
+
+// uploads returns the pictures uploaded by s, by image ID.
+func (it *imageTest) uploads(s string) map[int]image.Image {
+	it.t.Helper()
+	data := make(map[int]string)
+	var id int
+	for _, m := range kittyUploadData.FindAllStringSubmatch(s, -1) {
+		if strings.Contains(m[1], kittyUploadSeq) {
+			_, rest, _ := strings.Cut(","+m[1], ",i=")
+			if _, err := fmt.Sscanf(rest, "%d", &id); err != nil {
+				it.t.Fatal(err)
+			}
+		}
+		data[id] += m[2]
+	}
+	imgs := make(map[int]image.Image)
+	for id, d := range data {
+		img, err := png.Decode(base64.NewDecoder(base64.StdEncoding, strings.NewReader(d)))
+		if err != nil {
+			it.t.Fatal(err)
+		}
+		imgs[id] = img
+	}
+	return imgs
+}
+
+// Kitty numbers the rows and columns of an image with 297 diacritics, so
+// bigger images are uploaded in parts, and only the parts on screen.
+func TestImagesKittyBig(t *testing.T) {
+	const cw, ch = 2, 4 // see newImageTest
+	pic := testPicture(500, 400)
+
+	// check fails unless every cell of the screen shows its part of im.
+	check := func(t *testing.T, it *imageTest, uploads map[int]image.Image, im Image) {
+		t.Helper()
+		canvas, _ := fitImage(im.Image, im.Fit, im.Width, im.Height, cw, ch, cw, ch)
+		cells := it.kittyCells()
+		screen := image.Rect(0, 0, it.r.width, it.r.height)
+		if want := screen.Intersect(image.Rect(im.X, im.Y, im.X+im.Width, im.Y+im.Height)); len(cells) != want.Dx()*want.Dy() {
+			t.Fatalf("%d cells show the image, want %d", len(cells), want.Dx()*want.Dy())
+		}
+		for at, c := range cells {
+			part := uploads[c.id]
+			if part == nil {
+				t.Fatalf("cell %v shows image %d, which isn't uploaded", at, c.id)
+			}
+			got := part.At(c.col*cw, c.row*ch)
+			want := canvas.At((at.X-im.X)*cw, (at.Y-im.Y)*ch)
+			if color.NRGBAModel.Convert(got) != want {
+				t.Fatalf("cell %v shows %v, want %v", at, got, want)
+			}
+		}
+	}
+
+	t.Run("wide", func(t *testing.T) {
+		it := newImageTest(t, ImageProtocolKitty, 400, 3)
+		im := Image{Image: pic, Width: 400, Height: 3, Fit: FitStretch}
+		s := it.frame("draw", imageView(im))
+		mustContain(t, "draw", s, "c=297,r=3", "c=103,r=3")
+		check(t, it, it.uploads(s), im)
+
+		if s := it.close("close"); strings.Count(s, kittyDeleteSeq) != 2 {
+			t.Errorf("closing should delete both parts, got %q", s)
+		}
+	})
+
+	t.Run("tall", func(t *testing.T) {
+		it := newImageTest(t, ImageProtocolKitty, 8, 3)
+		im := Image{Image: pic, Width: 8, Height: 700, Fit: FitStretch}
+		uploads := make(map[int]image.Image)
+		for _, step := range []struct{ y, uploads int }{
+			{0, 1}, {-294, 0}, {-296, 1}, {-593, 1}, {-697, 0}, {0, 0},
+		} {
+			im.Y = step.y
+			s := it.frame("scroll", imageView(im))
+			sent := it.uploads(s)
+			if len(sent) != step.uploads {
+				t.Errorf("at %d: %d uploads, want %d", step.y, len(sent), step.uploads)
+			}
+			for id, img := range sent {
+				uploads[id] = img
+			}
+			check(t, it, uploads, im)
+		}
+		if s := it.frame("remove", imageView()); strings.Count(s, kittyDeleteSeq) != 3 {
+			t.Errorf("removing should delete all parts, got %q", s)
+		}
+	})
 }
 
 // Sixel and iTerm2 images are drawn over the text, so they're drawn again
