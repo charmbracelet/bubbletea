@@ -855,6 +855,7 @@ func (s *cursedRenderer) render(v View) {
 			v.Images[i].Clip = &c
 		}
 	}
+	v.Content = expandTabs(v.Content, s.cellbuf.Method)
 	s.view = v
 	s.viewStale = false
 }
@@ -1222,6 +1223,47 @@ func colorEqual(a, b color.Color) bool {
 	ar, ag, ab, aa := a.RGBA()
 	br, bg, bb, ba := b.RGBA()
 	return ar == br && ag == bg && ab == bb && aa == ba
+}
+
+// tabWidth is the number of columns between the tab stops of a view.
+const tabWidth = 8
+
+// expandTabs replaces each tab in str with spaces up to the next tab stop. The
+// cell buffer has no cell for a tab, so drawing one would drop it. Tabs inside
+// escape sequences are left alone.
+func expandTabs(str string, method ansi.Method) string {
+	if !strings.Contains(str, "\t") {
+		return str
+	}
+
+	var b strings.Builder
+	var state byte
+	var prev string
+	var start, col int // the text not written yet, and the column it starts at
+	for i := 0; i < len(str); {
+		seq, _, n, newState := method.DecodeSequenceInString(str[i:], state, nil)
+		switch seq {
+		case "\n", "\r":
+			b.WriteString(str[start : i+n])
+			start, col = i+n, 0
+		case "\t":
+			text := str[start:i]
+			col += method.StringWidth(text)
+			b.WriteString(text)
+			// A tab ends an escape sequence that was cut off, but a space can
+			// continue it and take the text after it along. Cancel it instead.
+			if _, _, m, _ := method.DecodeSequenceInString(prev+" ", 0, nil); prev != "" && m > len(prev) {
+				b.WriteByte(ansi.CAN)
+			}
+			spaces := tabWidth - col%tabWidth
+			b.WriteString(strings.Repeat(" ", spaces))
+			start, col = i+n, col+spaces
+		}
+		prev, state = seq, newState
+		i += n
+	}
+	b.WriteString(str[start:])
+	return b.String()
 }
 
 func viewEquals(a, b *View) bool {

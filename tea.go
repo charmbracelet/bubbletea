@@ -101,6 +101,8 @@ type View struct {
 	// A styled string represents text with styles and hyperlinks encoded as
 	// ANSI escape codes.
 	//
+	// Tabs are drawn as spaces up to the next multiple of 8 columns.
+	//
 	// Example:
 	//
 	//  ```go
