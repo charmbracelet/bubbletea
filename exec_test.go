@@ -247,3 +247,82 @@ func TestExecProcessAltscreenNoLeak(t *testing.T) {
 		t.Errorf("alt screen enter/leave unbalanced: enters=%d leaves=%d (output: %q)", enter, leave, out)
 	}
 }
+
+// nilExecModel runs cmd from Init, records any error delivered to the exec
+// callback, and quits once the callback message arrives (or after initQuit).
+type nilExecModel struct {
+	cmd      Cmd
+	err      error
+	finished bool
+}
+
+func (m *nilExecModel) Init() Cmd { return m.cmd }
+
+func (m *nilExecModel) Update(msg Msg) (Model, Cmd) {
+	if msg, ok := msg.(execFinishedMsg); ok {
+		m.err = msg.err
+		m.finished = true
+		return m, Quit
+	}
+	return m, nil
+}
+
+func (m *nilExecModel) View() View { return NewView("") }
+
+// TestExecNilCommand is a regression test for #1958: a nil ExecCommand or a
+// nil *exec.Cmd must be reported to the callback as an error instead of
+// panicking in Program.exec after the terminal has already been released.
+func TestExecNilCommand(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		cmd  Cmd
+	}{
+		{
+			name: "Exec nil",
+			cmd: Exec(nil, func(err error) Msg {
+				return execFinishedMsg{err}
+			}),
+		},
+		{
+			name: "ExecProcess nil",
+			cmd: ExecProcess(nil, func(err error) Msg {
+				return execFinishedMsg{err}
+			}),
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var in, out bytes.Buffer
+			m := &nilExecModel{cmd: tc.cmd}
+			p := NewProgram(m,
+				WithInput(&in),
+				WithOutput(&out),
+			)
+			if _, err := p.Run(); err != nil {
+				t.Fatalf("unexpected program error: %v", err)
+			}
+			if !m.finished {
+				t.Fatal("expected the exec callback to be called")
+			}
+			if m.err == nil {
+				t.Fatal("expected an error for a nil exec command, got nil")
+			}
+		})
+	}
+}
+
+// TestExecNilCommandNilCallback verifies that a nil callback is also safe.
+func TestExecNilCommandNilCallback(t *testing.T) {
+	t.Parallel()
+	var in, out bytes.Buffer
+	m := &nilExecModel{cmd: Batch(ExecProcess(nil, nil), Quit)}
+	p := NewProgram(m,
+		WithInput(&in),
+		WithOutput(&out),
+	)
+	if _, err := p.Run(); err != nil {
+		t.Fatalf("unexpected program error: %v", err)
+	}
+}
