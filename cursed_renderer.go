@@ -843,6 +843,11 @@ func (s *cursedRenderer) render(v View) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	// Keep a snapshot so updates to a reused status don't change what we last reported.
+	if ps := v.ProgramStatus; ps != nil {
+		status := *ps
+		v.ProgramStatus = &status
+	}
 	// Keep our own copy of the arguments, so a model that reuses its slice
 	// can't change what we last reported.
 	if pr := v.ProgramResume; pr != nil {

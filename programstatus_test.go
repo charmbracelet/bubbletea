@@ -2,8 +2,10 @@ package tea
 
 import (
 	"bytes"
+	"context"
 	"strings"
 	"testing"
+	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
@@ -78,6 +80,73 @@ func TestCursedRenderer_programStatus(t *testing.T) {
 	if got := out.String(); !strings.Contains(got, ansi.SetProgramStatus(*done)) {
 		t.Fatalf("restart did not restore the status: %q", got)
 	}
+}
+
+func TestProgramReportsMutatedStatus(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	status := ProgramStatus{State: ProgramStateWorking, App: "tea"}
+	working := ansi.SetProgramStatus(status)
+	done := ansi.SetProgramStatus(ProgramStatus{State: ProgramStateDone, App: "tea"})
+	out := &programStatusOutput{report: []byte(working), seen: make(chan struct{})}
+	m := &mutableProgramStatusModel{ctx: ctx, workingReported: out.seen, status: status}
+	p := NewProgram(m, WithContext(ctx), WithInput(nil), WithOutput(out),
+		WithEnvironment([]string{"TERM=xterm-256color"}), WithWindowSize(80, 24), WithoutSignalHandler())
+	if _, err := p.Run(); err != nil {
+		t.Fatal(err)
+	}
+
+	assertInOrder(t, out.String(), working, done)
+}
+
+type mutableProgramStatusModel struct {
+	ctx             context.Context
+	workingReported <-chan struct{}
+	status          ProgramStatus
+}
+
+type finishProgramStatusMsg struct{}
+
+func (m *mutableProgramStatusModel) Init() Cmd {
+	return func() Msg {
+		select {
+		case <-m.workingReported:
+			return finishProgramStatusMsg{}
+		case <-m.ctx.Done():
+			return nil
+		}
+	}
+}
+
+func (m *mutableProgramStatusModel) Update(msg Msg) (Model, Cmd) {
+	if _, ok := msg.(finishProgramStatusMsg); ok {
+		m.status.State = ProgramStateDone
+		return m, Quit
+	}
+	return m, nil
+}
+
+func (m *mutableProgramStatusModel) View() View {
+	v := NewView("hello")
+	v.ProgramStatus = &m.status
+	return v
+}
+
+type programStatusOutput struct {
+	bytes.Buffer
+	report []byte
+	seen   chan struct{}
+}
+
+func (out *programStatusOutput) Write(p []byte) (int, error) {
+	n, err := out.Buffer.Write(p)
+	if out.report != nil && bytes.Contains(out.Bytes(), out.report) {
+		close(out.seen)
+		out.report = nil
+	}
+	return n, err
 }
 
 func TestTranslateProgramStatusSupport(t *testing.T) {
