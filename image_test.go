@@ -865,6 +865,19 @@ func TestImagesSixelLastRow(t *testing.T) {
 	}
 }
 
+// A Sixel image whose height isn't a multiple of six keeps its last, partial
+// band of pixels.
+func TestImagesSixelPartialBand(t *testing.T) {
+	t.Parallel()
+	img := Image{Image: testPicture(16, 17), Width: 2, Height: 1, Fit: FitStretch}
+
+	it := newImageTest(t, ImageProtocolSixel, 10, 4)
+	it.r.setImageCaps(imageCaps{protocol: ImageProtocolSixel, cellW: 8, cellH: 17})
+	v := imageView(img)
+	v.AltScreen = true
+	mustContain(t, "one row", it.frame("one row", v), `"1;1;16;17`)
+}
+
 // An image is cut off at its clip, and scrolling it inside the clip moves its
 // placeholders without sending the picture again.
 func TestImagesClipRect(t *testing.T) {
