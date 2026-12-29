@@ -38,8 +38,6 @@ jobs:
           - { goos: js,     goarch: wasm }
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 1
       - uses: actions/setup-go@v7
         with:
           go-version-file: ./go.mod
@@ -66,8 +64,6 @@ jobs:
           - { goos: js,     goarch: wasm }
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 1
       - uses: actions/setup-go@v7
         with:
           go-version-file: ./examples/go.mod
