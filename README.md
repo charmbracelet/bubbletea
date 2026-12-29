@@ -325,7 +325,8 @@ notification is passed through to the outer terminal, which needs
 Use `tea.SendNotification` with a `tea.Notification` for more options: an
 `ID` to get a `tea.NotificationClickedMsg` when the user clicks it (Kitty
 only), `OnlyWhenUnfocused` to skip it while the user is looking at the
-terminal, and `Urgency`. See the [notify example][notify].
+terminal, `Urgency`, and an `Icon` image (Kitty only). See the
+[notify example][notify].
 
 [notify]: https://github.com/charmbracelet/bubbletea/tree/main/examples/notify
 
