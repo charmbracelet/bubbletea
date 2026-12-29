@@ -492,8 +492,8 @@ func TestCursedRenderer_restoresTabStopsOnResize(t *testing.T) {
 			t.Fatalf("expected initial %q once, got %d in %q", ansi.SetTabEvery8Columns, n, got)
 		}
 
-		// Widen, then flush. resize queues DECST8C (and refreshes tab stops);
-		// the following flush is what writes it to the terminal.
+		// Widen, then flush. resize queues DECST8C; the following flush is what
+		// writes it to the terminal.
 		r.resize(160, 24)
 		render(t, r, NewView("hello"))
 
@@ -502,6 +502,15 @@ func TestCursedRenderer_restoresTabStopsOnResize(t *testing.T) {
 			t.Fatalf("expected %q again after widen, got %d in %q", ansi.SetTabEvery8Columns, n, got)
 		}
 		assertInOrder(t, got, ansi.SetTabEvery8Columns, ansi.SetTabEvery8Columns)
+
+		// The tab stops stay as they are when only the height changes.
+		r.resize(160, 48)
+		render(t, r, NewView("hello"))
+
+		got = out.String()
+		if n := strings.Count(got, ansi.SetTabEvery8Columns); n != 2 {
+			t.Fatalf("expected no %q after a resize of the height only, got %d in %q", ansi.SetTabEvery8Columns, n, got)
+		}
 	})
 
 	t.Run("no hard tabs", func(t *testing.T) {
