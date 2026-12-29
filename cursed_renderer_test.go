@@ -594,6 +594,9 @@ func TestCursedRenderer_insertAboveLineBoundaries(t *testing.T) {
 		{name: "space at wrap point", line: strings.Repeat("a", width) + " " + strings.Repeat("b", width), rows: 3},
 		{name: "trailing padding", line: "abc" + strings.Repeat(" ", 3*width-3), rows: 3},
 		{name: "leading wide space", line: strings.Repeat("　", 20) + "x", rows: 2},
+		{name: "exact width with CRLF", line: strings.Repeat("-", width-1) + "#\r\n", rows: 2},
+		{name: "two exact rows with CRLF", line: strings.Repeat("-", 2*width-1) + "#\r\nnext", rows: 3},
+		{name: "exact width with tab", line: strings.Repeat("-", width-1) + "#\t", rows: 1},
 		{name: "styled", line: "\x1b[31m" + strings.Repeat("-", 2*width-1) + "#" + ansi.ResetStyle, rows: 2},
 		{name: "multiple lines", line: strings.Repeat("-", width-1) + "#\n" + strings.Repeat("-", 2*width-1) + "#", rows: 3},
 	}
@@ -620,7 +623,7 @@ func TestCursedRenderer_insertAboveLineBoundaries(t *testing.T) {
 				t.Fatalf("expected room for %d terminal rows with prefix %q, got %q", tt.rows, prefix, got)
 			}
 			for _, line := range strings.Split(tt.line, "\n") {
-				if ansi.StringWidth(line)%width == 0 && strings.Contains(got, line+ansi.EraseLineRight) {
+				if line != "" && ansi.StringWidth(line)%width == 0 && strings.Contains(got, line+ansi.EraseLineRight) {
 					t.Fatalf("erasing at the right margin would delete the inserted line's last cell, got %q", got)
 				}
 			}
