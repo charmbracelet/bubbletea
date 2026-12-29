@@ -123,6 +123,10 @@ func TestFallbackDimensions(t *testing.T) {
 }
 
 func TestProgramNonTTYDimensions(t *testing.T) {
+	if !ttySupported {
+		t.Skip("WebAssembly falls back to COLUMNS/LINES, see TestRunDefaultInputWASM")
+	}
+
 	t.Run("non-tty output does not receive fallback dimensions", func(t *testing.T) {
 		t.Setenv("COLUMNS", "110")
 		t.Setenv("LINES", "35")

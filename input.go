@@ -49,6 +49,12 @@ func (p *Program) translateInputEvent(e uv.Event) Msg {
 		return KeyboardEnhancementsMsg(e)
 	case uv.ModeReportEvent:
 		return ModeReportMsg(e)
+	case uv.ProgramStatusSupportEvent:
+		return ProgramStatusSupportMsg{}
+	case uv.UnknownOscEvent:
+		if msg := parseNotificationReply(string(e)); msg != nil {
+			return msg
+		}
 	}
 	return e
 }

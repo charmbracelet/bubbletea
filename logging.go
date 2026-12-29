@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"unicode"
+	"unicode/utf8"
 )
 
 // LogToFile sets up default logging to log to a file. This is helpful as we
@@ -33,6 +34,9 @@ type LogOptionsSetter interface {
 
 // LogToFileWith does allows to call LogToFile with a custom LogOptionsSetter.
 func LogToFileWith(path string, prefix string, log LogOptionsSetter) (*os.File, error) {
+	if log == nil {
+		return nil, fmt.Errorf("log to file: logger is nil")
+	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600) //nolint:mnd
 	if err != nil {
 		return nil, fmt.Errorf("error opening file for logging: %w", err)
@@ -42,8 +46,8 @@ func LogToFileWith(path string, prefix string, log LogOptionsSetter) (*os.File, 
 	// Add a space after the prefix if a prefix is being specified and it
 	// doesn't already have a trailing space.
 	if len(prefix) > 0 {
-		finalChar := prefix[len(prefix)-1]
-		if !unicode.IsSpace(rune(finalChar)) {
+		finalRune, _ := utf8.DecodeLastRuneInString(prefix)
+		if !unicode.IsSpace(finalRune) {
 			prefix += " "
 		}
 	}

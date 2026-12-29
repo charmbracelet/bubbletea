@@ -1,9 +1,14 @@
 package tea
 
 import (
+	"errors"
 	"io"
 	"os"
 	"os/exec"
+	"slices"
+	"strings"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
 // execMsg is used internally to run an ExecCommand sent with Exec.
@@ -19,6 +24,8 @@ type execMsg struct {
 // Most of the time you'll want to use ExecProcess, which runs an exec.Cmd.
 //
 // For non-interactive i/o you should use a Cmd (that is, a tea.Cmd).
+//
+// If c is nil, the terminal is left untouched and fn receives an error.
 func Exec(c ExecCommand, fn ExecCallback) Cmd {
 	return func() Msg {
 		return execMsg{cmd: c, fn: fn}
@@ -47,6 +54,8 @@ func Exec(c ExecCommand, fn ExecCallback) Cmd {
 //	cmd := ExecProcess(exec.Command("vim", "file.txt"), nil)
 //
 // For non-interactive i/o you should use a Cmd (that is, a tea.Cmd).
+//
+// If c is nil, the terminal is left untouched and fn receives an error.
 func ExecProcess(c *exec.Cmd, fn ExecCallback) Cmd {
 	return Exec(wrapExecCommand(c), fn)
 }
@@ -67,6 +76,9 @@ type ExecCommand interface {
 // wrapExecCommand wraps an exec.Cmd so that it satisfies the ExecCommand
 // interface so it can be used with Exec.
 func wrapExecCommand(c *exec.Cmd) ExecCommand {
+	if c == nil {
+		return nil
+	}
 	return &osExecCommand{Cmd: c}
 }
 
@@ -100,6 +112,24 @@ func (c *osExecCommand) SetStderr(w io.Writer) {
 
 // exec runs an ExecCommand and delivers the results to the program as a Msg.
 func (p *Program) exec(c ExecCommand, fn ExecCallback) {
+	// A nil command cannot be run. Report it to the callback before touching
+	// the terminal, so the program keeps running instead of panicking.
+	if c == nil {
+		if fn != nil {
+			go p.Send(fn(errors.New("bubbletea: exec command is nil")))
+		}
+		return
+	}
+
+	// Blank the current view before releasing the terminal so the renderer's
+	// final flush doesn't write the last View() output to stdout. Without
+	// this, the view content leaks to the terminal and persists after the
+	// subprocess exits. Terminal mode flags such as AltScreen are preserved so
+	// the screen mode is restored correctly when the program resumes. See #431.
+	if p.renderer != nil {
+		p.renderer.clearView()
+	}
+
 	if err := p.releaseTerminal(false); err != nil {
 		// If we can't release input, abort.
 		if fn != nil {
@@ -111,6 +141,14 @@ func (p *Program) exec(c ExecCommand, fn ExecCallback) {
 	c.SetStdin(p.input)
 	c.SetStdout(p.output)
 	c.SetStderr(os.Stderr)
+
+	// A program that resumes itself brings back what it started, so the
+	// child must not be resumed in its place.
+	if oc, ok := c.(*osExecCommand); ok && p.renderer != nil && p.renderer.reportsProgramResume() {
+		oc.Env = slices.DeleteFunc(oc.Environ(), func(kv string) bool {
+			return strings.HasPrefix(kv, ansi.ProgramResumeTokenEnv+"=")
+		})
+	}
 
 	// Execute system command.
 	if err := c.Run(); err != nil {
