@@ -7,6 +7,19 @@
 // A tutorial is available at https://github.com/charmbracelet/bubbletea/tree/main/tutorials
 //
 // Example programs can be found at https://github.com/charmbracelet/bubbletea/tree/main/examples
+//
+// # WebAssembly
+//
+// Programs build for GOOS=js and GOOS=wasip1 with GOARCH=wasm. There, Bubble
+// Tea doesn't open a TTY or put the terminal in raw mode, and the window size
+// comes from COLUMNS and LINES (80x24 by default). There are no resize
+// signals, so the host should send a [WindowSizeMsg] when the size changes.
+//
+// When a wasip1 program runs in a real terminal, for example under wasmtime,
+// stdin stays in the terminal's line mode: keys are echoed and only arrive
+// after Enter. Put the terminal in raw mode around the runtime instead:
+//
+//	stty raw -echo; wasmtime app.wasm; stty sane
 package tea
 
 import (
@@ -59,8 +72,8 @@ type Model interface {
 	// and, in response, update the model and/or send a command.
 	Update(Msg) (Model, Cmd)
 
-	// View renders the program's UI, which can be a string or a [Layer]. The
-	// view is rendered after every Update.
+	// View renders the program's UI as a [View]. The view is rendered after
+	// every Update.
 	View() View
 }
 
@@ -130,6 +143,17 @@ type View struct {
 	// position.
 	Cursor *Cursor
 
+	// Images are pictures shown in the view, over its Content. Each one is
+	// placed in cells relative to the view's top-left cell. See [Image].
+	//
+	// Example:
+	//
+	//  ```go
+	//  v := tea.NewView("Look at this cat:\n\n\n\n\n")
+	//  v.Images = []tea.Image{{Image: m.cat, X: 0, Y: 1, Height: 4}}
+	//  ```
+	Images []Image
+
 	// BackgroundColor when not nil, sets the terminal background color. Use
 	// nil to reset to the terminal's default background color.
 	BackgroundColor color.Color
@@ -159,6 +183,23 @@ type View struct {
 	// [ProgramStateError], or [ProgramStateIdle] before quitting rather than
 	// leaving a working or blocked status behind.
 	ProgramStatus *ProgramStatus
+
+	// ProgramResume when not nil, tells the terminal how to resume the
+	// program after the terminal restarts, using the Program Resume Protocol
+	// (OSC 7577). Support depends on the terminal: one that supports it sets
+	// the OSC7577_TOKEN environment variable (see [EnvMsg]), and nothing is
+	// reported without it. Resuming is a hint the terminal may ignore.
+	//
+	// Changing it sends a new report, and setting it back to nil, or to a
+	// command that can't be reported, clears the record. It is reported again
+	// when the program gets the terminal back after a suspend or [Exec].
+	// While it is set, programs started with [ExecProcess] don't inherit the
+	// token, so they can't take the program's place.
+	//
+	// It is not cleared when the program exits, because a program that exits
+	// as the terminal closes must keep it. When the user quits, leave it nil
+	// in the last view so the terminal doesn't bring the program back.
+	ProgramResume *ProgramResume
 
 	// AltScreen puts the program in the alternate screen buffer
 	// (i.e. the program goes into full window mode). Note that the altscreen will
@@ -564,6 +605,15 @@ type Program struct {
 	// [Program.drainQueryReplies].
 	lastQuery atomic.Int64
 
+	// da1Pending counts the primary device attributes (DA1) requests written
+	// for anyone but the image check that haven't been answered: the
+	// program's own, sent with [Raw], and the one [Program.drainQueryReplies]
+	// sends. See [Program.imageReply].
+	da1Pending atomic.Int64
+	// da1Owed counts the image check's DA1 requests it ended without the
+	// answers of. Inside tmux, they may never come, so a drain forgets them.
+	da1Owed atomic.Int64
+
 	// modes keeps track of terminal modes that have been enabled or disabled.
 	ignoreSignals uint32
 
@@ -573,8 +623,8 @@ type Program struct {
 	// rendererDone is used to stop the renderer.
 	rendererDone chan struct{}
 
-	// rendererWake wakes the renderer when it has stopped its ticker because
-	// nothing was changing. See [Program.startRenderer].
+	// rendererWake tells the renderer there is something to draw. See
+	// [Program.startRenderer].
 	rendererWake chan struct{}
 
 	// Initial window size. Mainly used for testing.
@@ -584,6 +634,32 @@ type Program struct {
 	useHardTabs bool
 	// whether to use backspace to optimize cursor movements
 	useBackspace bool
+
+	// imageProtocol is how images are drawn, see [WithImageProtocol].
+	imageProtocol ImageProtocol
+	// imgQuery is the check of how the terminal draws images.
+	imgQuery imageQuery
+	// tmuxPassthrough replaces [tmuxPassthrough] in tests.
+	tmuxPassthrough func(uv.Environ) (allowed, known bool)
+
+	// Desktop notification state. Only touched by the event loop and Run.
+	notifyProto  notifyProtocol
+	notifyClicks bool // the terminal said it reports clicks
+	notifyCount  int  // used to make OSC 99 IDs unique
+	// The notification support check, run once the program first sends a
+	// notification or asks for [NotificationSupportMsg].
+	notifyQuery   notifyQueryState
+	notifyTimer   *time.Timer
+	notifyPending []Notification // held until the check picks a protocol
+	notifyAnswer  bool           // the program asked for NotificationSupportMsg
+
+	// IDs of notifications that report clicks, closed when the terminal is
+	// released. Guarded by notifyMu since Kill may release it concurrently.
+	notifyMu        sync.Mutex
+	notifyClickable []string
+
+	// Last focus state reported by the terminal, if any.
+	focusKnown, focused bool
 
 	mu sync.Mutex
 }
@@ -867,6 +943,36 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 			case setClipboardMsg:
 				p.execute(ansi.SetSystemClipboard(string(msg)))
 
+			case notificationMsg:
+				p.notify(Notification(msg))
+
+			case requestNotificationSupportMsg:
+				p.startNotifyQuery(true)
+
+			case notificationQueryReplyMsg:
+				p.notifyProto, p.notifyClicks = notifyOSC99, msg.clicks
+				p.notifySupportChanged()
+
+			case notifyQueryTimeoutMsg:
+				if p.notifyQuery == notifyQueryRunning {
+					p.finishNotifyQuery()
+				}
+				continue
+
+			case TerminalVersionMsg:
+				p.imageReply(msg)
+				if p.notifyProto == notifyNone {
+					if p.notifyProto = notifyProtocolFromVersion(msg.Name); p.notifyProto != notifyNone {
+						p.notifySupportChanged()
+					}
+				}
+
+			case FocusMsg:
+				p.focusKnown, p.focused = true, true
+
+			case BlurMsg:
+				p.focusKnown, p.focused = true, false
+
 			case readPrimaryClipboardMsg:
 				p.executeQuery(ansi.RequestPrimaryClipboard)
 
@@ -895,6 +1001,21 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 			case requestCapabilityMsg:
 				p.executeQuery(ansi.RequestTermcap(string(msg)))
 
+			case requestImageSupportMsg:
+				p.startImageQuery(true)
+
+			case imagePassthroughMsg:
+				p.imagePassthrough(msg)
+				continue
+
+			case imageQueryTimeoutMsg:
+				p.finishImageQuery()
+				continue
+
+			case uv.KittyGraphicsEvent, uv.PrimaryDeviceAttributesEvent, uv.CellSizeEvent,
+				uv.PixelSizeEvent:
+				p.imageReply(msg)
+
 			case BatchMsg:
 				go p.execBatchMsg(msg)
 				continue
@@ -905,6 +1026,7 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 
 			case WindowSizeMsg:
 				p.renderer.resize(msg.Width, msg.Height)
+				p.imageResize(msg)
 
 			case windowSizeMsg:
 				go p.checkResize()
@@ -913,7 +1035,9 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 				p.executeQuery(ansi.RequestCursorPositionReport)
 
 			case RawMsg:
-				p.execute(fmt.Sprint(msg.Msg))
+				raw := fmt.Sprint(msg.Msg)
+				p.noteDA1Requests(raw)
+				p.execute(raw)
 
 			case printLineMessage:
 				p.keepWriteErr(p.renderer.insertAbove(msg.messageBody))
@@ -942,13 +1066,23 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 // render renders the given view to the renderer.
 func (p *Program) render(model Model) {
 	if p.renderer != nil {
-		p.renderer.render(model.View()) // send view to renderer
+		view := model.View()
+		if !view.ReportFocus {
+			// Reports stopped, so the last one may be stale.
+			p.focusKnown = false
+		}
+		if len(view.Images) > 0 {
+			p.startImageQuery(false)
+		}
+		p.renderer.render(view) // send view to renderer
 		p.wakeRenderer()
 	}
 }
 
-// wakeRenderer restarts the renderer's ticker if it was stopped because
-// nothing was changing. It never blocks.
+// wakeRenderer tells the renderer there is something to draw. It draws right
+// away if the last frame is at least a frame old, and otherwise on the next
+// tick, restarting its ticker if it was stopped because nothing was changing.
+// It never blocks.
 func (p *Program) wakeRenderer() {
 	select {
 	case p.rendererWake <- struct{}{}:
@@ -1096,6 +1230,11 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 		p.writeErrMu.Lock()
 		p.writeErr = nil
 		p.writeErrMu.Unlock()
+		p.imgQuery = imageQuery{}
+		if p.renderer != nil {
+			// A check the last run didn't finish may still hold it.
+			p.renderer.holdModifyOtherKeys(false)
+		}
 	}
 	p.ranOnce = true
 
@@ -1109,7 +1248,8 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 		p.input = nil
 	} else if p.input == nil {
 		p.input = os.Stdin
-		if !term.IsTerminal(os.Stdin.Fd()) {
+		// WebAssembly uses runtime-managed stdin without a TTY to open.
+		if ttySupported && !term.IsTerminal(os.Stdin.Fd()) {
 			ttyIn, ttyOut, err := OpenTTY()
 			if err != nil {
 				return p.initialModel, fmt.Errorf("bubbletea: error opening TTY: %w", err)
@@ -1161,6 +1301,10 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 		}
 
 		width, height = p.fallbackDimensions(w, h)
+	} else if !ttySupported {
+		// WebAssembly has no terminal to query, so fall back to
+		// COLUMNS/LINES or the defaults. Elsewhere non-TTY output keeps 0x0.
+		width, height = p.fallbackDimensions(width, height)
 	}
 
 	p.width, p.height = width, height
@@ -1209,6 +1353,14 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 
 	// Send the environment variables used by the program.
 	go p.Send(EnvMsg(p.environ))
+
+	// Pick a notification protocol from the environment. The terminal's
+	// replies to the support check may upgrade it. See [notifyProtocolFromEnv].
+	p.notifyProto = notifyProtocolFromEnv(p.environ)
+	p.notifyClicks = p.notifyProto == notifyOSC99
+	p.notifyCount = 0
+	p.resetNotifyQuery()
+	p.focusKnown, p.focused = false, false
 
 	// Init the input reader and initial model.
 	model := p.initialModel
@@ -1608,46 +1760,56 @@ func (p *Program) startRenderer() {
 		defer ticker.Stop()
 
 		var (
-			idle    int       // consecutive frames with nothing to draw
-			parked  bool      // whether the ticker is stopped
-			realign bool      // whether the ticker runs a shortened interval
-			last    time.Time // when the ticker last fired
+			idle   int  // consecutive frames with nothing to draw
+			parked bool // whether the ticker is stopped
+			// When the last frame was drawn, or a wake last flushed. The
+			// renderer starts as if it had just drawn one, so the first
+			// frame waits a tick for the program's first messages, such as
+			// its window size.
+			drawn = time.Now()
 		)
 		for {
+			var now time.Time
 			select {
 			case <-p.rendererDone:
 				return
 
 			case <-p.rendererWake:
-				if !parked {
+				now = time.Now()
+				if now.Sub(drawn) < framerate || !p.renderer.changed() {
+					// The last frame is too recent to draw another one, or
+					// the view is as drawn: the next tick flushes whatever
+					// there is, as it would without the wake. A tick with
+					// nothing to draw doesn't count as a frame, or a change
+					// would always wait for the next tick.
+					if parked {
+						parked = false
+						ticker.Reset(framerate)
+					}
 					continue
 				}
-				// Resume on the same frame boundaries as if the ticker had
-				// never stopped, so frames are drawn exactly when they
-				// would have been.
-				parked, realign = false, true
-				ticker.Reset(framerate - time.Since(last)%framerate)
+				// Draw right away rather than on the next tick, and tick on
+				// from now.
+				drawn, parked = now, false
+				ticker.Reset(framerate)
 
-			case last = <-ticker.C:
-				if realign {
-					realign = false
-					ticker.Reset(framerate)
-				}
-				drew, ok := p.flushFrame()
-				if !ok {
-					// The renderer panicked and the program is shutting
-					// down. Stop drawing and wait for stopRenderer.
-					<-p.rendererDone
-					return
-				}
-				if drew {
-					idle = 0
-				} else if idle++; idle >= idleFrames {
-					// Nothing is changing. Stop waking up every frame until
-					// there is something to draw, see [Program.wakeRenderer].
-					ticker.Stop()
-					parked = true
-				}
+			case now = <-ticker.C:
+			}
+
+			drew, ok := p.flushFrame()
+			if !ok {
+				// The renderer panicked and the program is shutting down.
+				// Stop drawing and wait for stopRenderer.
+				<-p.rendererDone
+				return
+			}
+			if drew {
+				idle, drawn = 0, now
+			} else if idle++; idle >= idleFrames {
+				// Nothing is changing. Stop waking up every frame until
+				// there is something to draw, see [Program.wakeRenderer].
+				ticker.Stop()
+				parked = true
 			}
 		}
 	}()

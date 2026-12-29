@@ -32,6 +32,9 @@ func (n nilRenderer) setColorProfile(colorprofile.Profile) {}
 // flush implements the Renderer interface.
 func (nilRenderer) flush(bool) (bool, error) { return false, nil }
 
+// changed implements the Renderer interface.
+func (nilRenderer) changed() bool { return false }
+
 // close implements the Renderer interface.
 func (nilRenderer) close() error { return nil }
 
@@ -54,3 +57,12 @@ func (n nilRenderer) setWidthMethod(ansi.Method) {}
 func (n nilRenderer) onMouse(MouseMsg) Cmd {
 	return nil
 }
+
+// reportsProgramResume implements the Renderer interface.
+func (nilRenderer) reportsProgramResume() bool { return false }
+
+// setImageCaps implements the Renderer interface.
+func (nilRenderer) setImageCaps(imageCaps) {}
+
+// holdModifyOtherKeys implements the Renderer interface.
+func (nilRenderer) holdModifyOtherKeys(bool) {}

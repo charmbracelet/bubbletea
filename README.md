@@ -21,6 +21,10 @@ a high-performance cell-based renderer, built-in color downsampling,
 declarative views, high-fidelity keyboard and mouse handling, native clipboard
 support, and more.
 
+```bash
+go get charm.land/bubbletea/v2@latest
+```
+
 To get started, see the tutorial below, the [examples][examples], the
 [docs][docs], and some common [resources](#libraries-we-use-with-bubble-tea).
 
@@ -266,6 +270,65 @@ there are [Go Docs][docs].
 [cmd]: https://github.com/charmbracelet/bubbletea/tree/main/tutorials/commands/
 [examples]: https://github.com/charmbracelet/bubbletea/tree/main/examples
 [docs]: https://pkg.go.dev/charm.land/bubbletea/v2?tab=doc
+
+## Images
+
+A view can show pictures. Put an `image.Image` in `View.Images`, with its
+position and size in cells:
+
+```go
+func (m model) View() tea.View {
+    v := tea.NewView("Look at this cat!" + strings.Repeat("\n", 5))
+    v.Images = []tea.Image{{Image: m.cat, X: 20, Width: 12, Height: 6}}
+    return v
+}
+```
+
+Bubble Tea draws it the best way the terminal supports: with the Kitty
+graphics protocol in kitty, Ghostty and Rex, iTerm2 inline images in iTerm2 and
+WezTerm, or Sixel in foot, xterm, Windows Terminal, and others. Any other
+terminal gets colored half blocks, so images show up everywhere. An image
+covers the text in its cells and is cut off at the edges of the view. To move
+it, change `X` and `Y`. To remove it, leave it out of the view.
+
+Inside tmux, Kitty graphics go through tmux's passthrough, which needs `set -g
+allow-passthrough on`. tmux draws Sixel images itself when both it and the
+terminal it runs in support them, which takes passthrough to find out too.
+Without it, images are drawn with half blocks, as they are inside GNU screen.
+
+See the [image example][image] and the [docs][image-docs] for more.
+
+[image]: https://github.com/charmbracelet/bubbletea/tree/main/examples/image
+[image-docs]: https://pkg.go.dev/charm.land/bubbletea/v2#Image
+
+## Desktop Notifications
+
+Return `tea.Notify` from `Update` to show a desktop notification, for example
+when a long task finishes while the user is in another window:
+
+```go
+case buildDoneMsg:
+    return m, tea.Notify("Build finished", "3 tests failed")
+```
+
+Bubble Tea picks the right escape sequence for the terminal: Kitty's OSC 99,
+the OSC 777 used by Ghostty, WezTerm, foot, urxvt and VTE terminals, or
+iTerm2's OSC 9. Windows Terminal shows OSC 777 notifications from version 1.26
+when `compatibility.allowOSC777` is turned on in its settings. Bubble Tea goes
+by environment variables such as `TERM_PROGRAM`, and asks the terminal only
+when the first notification is sent, so programs that never notify send
+nothing extra. Use `tea.RequestNotificationSupport` to find out ahead of time.
+Where nothing is supported, `Notify` does nothing and prints nothing. Inside tmux the
+notification is passed through to the outer terminal, which needs
+`set -g allow-passthrough on`.
+
+Use `tea.SendNotification` with a `tea.Notification` for more options: an
+`ID` to get a `tea.NotificationClickedMsg` when the user clicks it (Kitty
+only), `OnlyWhenUnfocused` to skip it while the user is looking at the
+terminal, `Urgency`, and an `Icon` image (Kitty only). See the
+[notify example][notify].
+
+[notify]: https://github.com/charmbracelet/bubbletea/tree/main/examples/notify
 
 ## Debugging
 

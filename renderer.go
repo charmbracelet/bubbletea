@@ -30,6 +30,9 @@ type renderer interface {
 	// an active one.
 	flush(closing bool) (bool, error)
 
+	// changed reports whether there is a view to draw that isn't drawn yet.
+	changed() bool
+
 	// reset resets the renderer's state to its initial state.
 	reset()
 
@@ -63,6 +66,17 @@ type renderer interface {
 
 	// onMouse handles a mouse event.
 	onMouse(MouseMsg) Cmd
+
+	// reportsProgramResume reports whether the program is telling the
+	// terminal how to resume it. See [View.ProgramResume].
+	reportsProgramResume() bool
+
+	// setImageCaps sets how images are drawn.
+	setImageCaps(imageCaps)
+
+	// holdModifyOtherKeys keeps modifyOtherKeys off while hold is set, and
+	// turns it back on after.
+	holdModifyOtherKeys(hold bool)
 }
 
 type printLineMessage struct {

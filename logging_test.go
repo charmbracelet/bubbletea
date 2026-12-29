@@ -1,10 +1,12 @@
 package tea
 
 import (
+	"errors"
 	"io"
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -57,5 +59,23 @@ func TestLogToFileWithPrefixSpacing(t *testing.T) {
 				t.Fatalf("prefix = %q; want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestLogToFileWithNilLogger(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "leaked.log")
+
+	f, err := LogToFileWith(path, "debug", nil)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if f != nil {
+		t.Fatalf("expected nil file, got %v", f)
+	}
+	if _, statErr := os.Stat(path); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected log file not to be created, stat err=%v", statErr)
+	}
+	if !strings.Contains(err.Error(), "nil") {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -43,21 +44,26 @@ func (b *safeBuffer) since(n int) string {
 }
 
 // tickRenderer records when the renderer goroutine flushes, which happens
-// once per tick of the frame ticker.
+// once per tick of the frame ticker, and when a change is drawn right away.
 type tickRenderer struct {
 	renderer
 
 	mu    sync.Mutex
 	ticks int
+	drew  int // ticks that drew a frame
 }
 
 func (r *tickRenderer) flush(closing bool) (bool, error) {
+	drew, err := r.renderer.flush(closing)
 	if !closing {
 		r.mu.Lock()
 		r.ticks++
+		if drew {
+			r.drew++
+		}
 		r.mu.Unlock()
 	}
-	return r.renderer.flush(closing)
+	return drew, err
 }
 
 // count returns the number of ticks so far.
@@ -65,6 +71,20 @@ func (r *tickRenderer) count() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.ticks
+}
+
+// frames returns the number of frames drawn so far.
+func (r *tickRenderer) frames() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.drew
+}
+
+// idle returns the number of ticks so far that had nothing to draw.
+func (r *tickRenderer) idle() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.ticks - r.drew
 }
 
 type setViewMsg func(*View)
@@ -149,6 +169,20 @@ func (h *parkHarness) waitParked() {
 		n = m
 	}
 	h.t.Fatal("the renderer never stopped ticking")
+}
+
+// waitIdleTick waits for a tick with nothing to draw.
+func (h *parkHarness) waitIdleTick() {
+	h.t.Helper()
+
+	n := h.r.idle()
+	deadline := time.Now().Add(10 * time.Second)
+	for h.r.idle() == n {
+		if time.Now().After(deadline) {
+			h.t.Fatal("the renderer never ticked with nothing to draw")
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 // waitOutput waits until everything in want is written after mark and
@@ -265,5 +299,91 @@ func TestRendererQuitWhileParked(t *testing.T) {
 	}
 	if !strings.Contains(h.out.since(mark), "last") {
 		t.Error("final frame not drawn")
+	}
+}
+
+// A woken renderer draws right away if the last frame is at least a frame
+// old, and otherwise on the next tick, so it never draws more frames a second
+// than its frame rate.
+
+// A change made right after a tick with nothing to draw is drawn right away
+// rather than a frame later on the next tick.
+func TestRendererDrawsRightAway(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		fps  int
+	}{
+		// After a tick with nothing to draw, the ticker keeps running at 4
+		// FPS and stops at 2 FPS.
+		{"ticking", 4},
+		{"parked", 2},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newParkHarness(t, tc.fps)
+			h.waitOutput(0, 5*time.Second, "first")
+			h.waitIdleTick()
+
+			mark := h.out.Len()
+			h.setView(func(v *View) { v.Content = "second" })
+			if took := h.waitOutput(mark, 5*time.Second, "second"); took >= h.frame/2 {
+				t.Errorf("change drawn after %v, want right away", took)
+			}
+		})
+	}
+}
+
+// However often the view changes, frames are drawn no faster than the frame
+// rate, and keep being drawn.
+func TestRendererCapsFrameRate(t *testing.T) {
+	t.Parallel()
+
+	const fps = 20
+	h := newParkHarness(t, fps)
+	h.waitOutput(0, 5*time.Second, "first")
+
+	before := h.r.frames()
+	start := time.Now()
+	for i := 0; time.Since(start) < time.Second; i++ {
+		h.setView(func(v *View) { v.Content = strconv.Itoa(i) })
+		time.Sleep(time.Millisecond)
+	}
+	took := time.Since(start)
+	frames := h.r.frames() - before
+
+	// One frame more than fits may be drawn at either end of the changes.
+	if most := int(took/h.frame) + 2; frames > most {
+		t.Errorf("drew %d frames in %v at %d FPS, want at most %d", frames, took, fps, most)
+	}
+	if least := fps / 2; frames < least {
+		t.Errorf("drew %d frames in %v at %d FPS, want at least %d", frames, took, fps, least)
+	}
+}
+
+// Messages that leave the view as it was flush no more often than the frame
+// rate: only a change is drawn right away.
+func TestRendererCapsFlushesOfUnchangedViews(t *testing.T) {
+	t.Parallel()
+
+	const fps = 20
+	h := newParkHarness(t, fps)
+	h.waitOutput(0, 5*time.Second, "first")
+
+	before := h.r.count()
+	start := time.Now()
+	for time.Since(start) < time.Second {
+		h.setView(func(*View) {})
+		time.Sleep(time.Millisecond)
+	}
+	took := time.Since(start)
+	flushes := h.r.count() - before
+
+	if most := int(took/h.frame) + 2; flushes > most {
+		t.Errorf("flushed %d times in %v at %d FPS for messages that changed nothing, want at most %d", flushes, took, fps, most)
 	}
 }

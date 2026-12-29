@@ -1,5 +1,4 @@
-//go:build !windows
-// +build !windows
+//go:build !windows && !js && !wasip1
 
 package tea
 
@@ -13,6 +12,7 @@ import (
 
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/ansi/kitty"
 )
 
 // fakeTerminal answers terminal queries written to it by writing the replies
@@ -154,6 +154,45 @@ func TestShutdownDrainsQueryReplies(t *testing.T) {
 	}
 }
 
+// When the terminal is too slow for the drain, the answer to its DA1 request
+// is read later, maybe while the image check runs, and mustn't end the check.
+func TestDrainLateDA1DuringImageCheck(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = r.Close()
+		_ = w.Close()
+	})
+	p := NewProgram(nil, WithContext(t.Context()), WithInput(r), WithOutput(io.Discard),
+		WithEnvironment([]string{"TERM=xterm-kitty"}))
+	p.ttyInput = r
+	p.ttyOutput = w
+
+	// Nothing answers in time, so the drain gives up.
+	p.executeQuery(ansi.RequestModeSynchronizedOutput)
+	p.drainQueryReplies(t.Context())
+
+	p.startImageQuery(false)
+	q := &p.imgQuery
+	for _, msg := range []Msg{
+		uv.PrimaryDeviceAttributesEvent{62, 52}, // the drain's
+		uv.KittyGraphicsEvent{Options: kitty.Options{ID: kittyQueryID}, Payload: []byte("OK")},
+		TerminalVersionMsg{Name: "kitty(0.40.0)"},
+		uv.CellSizeEvent{Width: 11, Height: 22},
+	} {
+		p.imageReply(msg)
+		if q.state != imageQueryRunning {
+			t.Fatalf("the check ended at %#v", msg)
+		}
+	}
+	p.imageReply(uv.PrimaryDeviceAttributesEvent{62, 52})
+	if got := q.support(); q.state != imageQueryDone || got.Protocol != ImageProtocolKitty || got.CellWidth != 11 {
+		t.Errorf("check state %v with %+v, want done with Kitty and 11×22 cells", q.state, got)
+	}
+}
+
 // Without outstanding queries there is nothing to drain, and no DA1 request
 // is sent.
 func TestDrainQueryRepliesNoPendingQuery(t *testing.T) {
@@ -195,3 +234,67 @@ func TestCursedRendererReportsQueries(t *testing.T) {
 		t.Fatalf("expected the query to be reported once, got %d", queries)
 	}
 }
+
+// The answers an image check ended without are read too, before the drain's
+// own: they may come late, over a slow connection.
+func TestDrainQueryRepliesOwedByImageCheck(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = r.Close()
+		_ = w.Close()
+	})
+	// The terminal answers the drain's request a moment after the late
+	// answer, so they're read apart.
+	slow := writerFunc(func(b []byte) (int, error) {
+		if bytes.Contains(b, []byte(ansi.RequestPrimaryDeviceAttributes)) {
+			time.AfterFunc(50*time.Millisecond, func() { _, _ = io.WriteString(w, "\x1b[?62;22c") })
+		}
+		return len(b), nil
+	})
+	p := NewProgram(nil, WithInput(r), WithOutput(slow))
+	p.ttyInput = r
+	p.ttyOutput = w
+	p.da1Owed.Store(1)
+	p.noteQuery()
+	if _, err := io.WriteString(w, "\x1b[?62;4c"); err != nil { // the late one
+		t.Fatal(err)
+	}
+
+	p.drainQueryReplies(t.Context())
+	if n, m := p.da1Pending.Load(), p.da1Owed.Load(); n != 0 || m != 0 {
+		t.Fatalf("DA1 answers pending: %d, owed: %d", n, m)
+	}
+	time.Sleep(100 * time.Millisecond) // for an answer left unread to come
+	if _, err := io.WriteString(w, "abc"); err != nil {
+		t.Fatal(err)
+	}
+	if got := readAvailable(t, p.input, time.Second); got != "abc" {
+		t.Fatalf("expected next reader to get %q, got %q", "abc", got)
+	}
+}
+
+// An answer the image check ended without may never come, as when tmux runs
+// in mosh, which drops passthrough. One drain waits for it, and the ones
+// after don't.
+func TestDrainQueryRepliesLostAnswerOfImageCheck(t *testing.T) {
+	p, _, _ := newDrainTestProgram(t)
+	p.da1Owed.Store(1)
+	for i, slow := range []bool{true, false} {
+		p.noteQuery()
+		start := time.Now()
+		p.drainQueryReplies(t.Context())
+		if took := time.Since(start); took >= queryDrainTimeout != slow {
+			t.Errorf("drain %d took %s", i, took)
+		}
+		if n, m := p.da1Pending.Load(), p.da1Owed.Load(); n != 0 || m != 0 {
+			t.Errorf("drain %d: DA1 answers pending: %d, owed: %d", i, n, m)
+		}
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
