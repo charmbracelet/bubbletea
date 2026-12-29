@@ -321,6 +321,16 @@ func TestCursedRenderer_viewColorChanges(t *testing.T) {
 			if want := "\x1b]" + tt.reset + "\a"; !strings.Contains(out.String(), want) {
 				t.Fatalf("missing color reset %q in %q", want, out.String())
 			}
+
+			// A model can reuse a color pointer across frames.
+			c := red
+			render(&c)
+			out.Reset()
+			c = blue
+			render(&c)
+			if want := "\x1b]" + tt.code + ";#0000ff\a"; !strings.Contains(out.String(), want) {
+				t.Fatalf("reused color pointer: missing %q in %q", want, out.String())
+			}
 		})
 	}
 }

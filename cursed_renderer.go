@@ -843,8 +843,11 @@ func (s *cursedRenderer) render(v View) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	v.ForegroundColor = snapshotColor(v.ForegroundColor)
+	v.BackgroundColor = snapshotColor(v.BackgroundColor)
 	if v.Cursor != nil {
 		c := *v.Cursor
+		c.Color = snapshotColor(c.Color)
 		v.Cursor = &c
 	}
 	// Keep our own copy of the arguments, so a model that reuses its slice
@@ -1222,6 +1225,14 @@ func (s *cursedRenderer) reportsProgramResume() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.resumeToken != "" && s.lastView != nil && s.lastView.ProgramResume != nil
+}
+
+// snapshotColor keeps a model from changing a previous frame by reusing a color.
+func snapshotColor(c color.Color) color.Color {
+	if c == nil {
+		return nil
+	}
+	return color.RGBA64Model.Convert(c)
 }
 
 // colorEqual reports whether two colors are equal. Colors are compared by
