@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log"
 	"strings"
-	"unicode"
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
@@ -59,7 +58,7 @@ func isbn13Validator(s string) error {
 	}
 
 	for _, c := range s {
-		if !unicode.IsDigit(c) {
+		if c < '0' || c > '9' {
 			return fmt.Errorf("ISBN contains invalid characters")
 		}
 	}
