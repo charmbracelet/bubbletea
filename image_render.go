@@ -125,6 +125,7 @@ type screenImage struct {
 	drawn    bool
 	drawnAt  uv.Rectangle
 	drawnOff image.Point
+	layer    int // position in the last frame, back to front
 }
 
 // imageCell marks a cell covered by an image that's drawn over the text,
@@ -426,6 +427,7 @@ func (s *cursedRenderer) drawImagesOver(gone []*screenImage, erased bool) {
 		}
 	}
 	redraw := make([]bool, len(s.images))
+	highest := -1
 	for i, e := range s.images {
 		if e.drawn && e.drawnAt != e.vis {
 			dirty = append(dirty, e.drawnAt)
@@ -434,7 +436,15 @@ func (s *cursedRenderer) drawImagesOver(gone []*screenImage, erased bool) {
 			e.drawn = false
 			continue
 		}
-		if erased || !e.drawn || e.drawnAt != e.vis || e.drawnOff != e.off || s.scr.Painted(e.vis) {
+		// An image can come to the front without moving. Check for a
+		// previously higher layer only if the order changed.
+		raised := e.drawn && e.layer < highest && slices.ContainsFunc(s.images[:i], func(prev *screenImage) bool {
+			return prev.drawn && prev.layer > e.layer && prev.vis.Overlaps(e.vis)
+		})
+		if e.drawn {
+			highest = max(highest, e.layer)
+		}
+		if erased || !e.drawn || e.drawnAt != e.vis || e.drawnOff != e.off || raised || s.scr.Painted(e.vis) {
 			redraw[i] = true
 			dirty = append(dirty, e.vis)
 		}
@@ -464,6 +474,7 @@ func (s *cursedRenderer) drawImagesOver(gone []*screenImage, erased bool) {
 	// them instead, see sixelSpareRow.
 	bottom := min(s.cellbuf.Height(), s.height-1)
 	for i, e := range s.images {
+		e.layer = i
 		if !redraw[i] {
 			continue
 		}

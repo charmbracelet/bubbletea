@@ -371,6 +371,36 @@ func TestImagesOverlap(t *testing.T) {
 	it.golden()
 }
 
+func TestImagesReorder(t *testing.T) {
+	t.Parallel()
+	a := Image{Image: testPicture(4, 8), X: 1, Width: 2, Height: 2}
+	b := Image{Image: testPicture(2, 4), X: 2, Width: 2, Height: 2}
+	c := Image{Image: testPicture(3, 6), X: 6, Width: 2, Height: 2}
+	for _, tt := range []struct {
+		protocol ImageProtocol
+		seq      string
+	}{
+		{ImageProtocolSixel, sixelSeq},
+		{ImageProtocolITerm2, iterm2Seq},
+	} {
+		it := newImageTest(t, tt.protocol, 10, 3)
+		seq := regexp.MustCompile(regexp.QuoteMeta(tt.seq) + `[^\x1b]*`)
+		first := seq.FindAllString(it.frame("draw", imageView(a, b, c)), -1)
+		if len(first) != 3 {
+			t.Fatalf("%s: drew %d images, want 3", tt.protocol, len(first))
+		}
+		s := it.frame("bring a to the front", imageView(b, c, a))
+		got := seq.FindAllString(s, -1)
+		if len(got) != 2 || got[0] != first[1] || got[1] != first[0] {
+			t.Errorf("%s: expected to redraw only b then a, got %d images", tt.protocol, len(got))
+		}
+		s = it.frame("move c behind both", imageView(c, b, a))
+		if strings.Contains(s, tt.seq) {
+			t.Errorf("%s: redrew images that did not change their overlap", tt.protocol)
+		}
+	}
+}
+
 // Images are removed when the renderer closes, as it does on quit, suspend,
 // and exec, and come back when it starts again.
 func TestImagesCleanup(t *testing.T) {
