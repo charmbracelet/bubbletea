@@ -34,22 +34,30 @@ type sequenceMsg []Cmd
 // none it returns nil, if there is exactly one it returns that command
 // directly, else it returns the non-nil commands as type T.
 func compactCmds[T ~[]Cmd](cmds []Cmd) Cmd {
-	var validCmds []Cmd
+	var single Cmd
+	n := 0
 	for _, c := range cmds {
-		if c == nil {
-			continue
+		if c != nil {
+			single = c
+			n++
 		}
-		validCmds = append(validCmds, c)
 	}
-	switch len(validCmds) {
+	switch n {
 	case 0:
 		return nil
 	case 1:
-		return validCmds[0]
-	default:
-		return func() Msg {
-			return T(validCmds)
+		return single
+	}
+
+	// Keep a separate slice so callers can reuse their input.
+	validCmds := make(T, 0, n)
+	for _, c := range cmds {
+		if c != nil {
+			validCmds = append(validCmds, c)
 		}
+	}
+	return func() Msg {
+		return validCmds
 	}
 }
 
