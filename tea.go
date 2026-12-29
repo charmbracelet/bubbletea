@@ -617,6 +617,17 @@ type Program struct {
 	// modes keeps track of terminal modes that have been enabled or disabled.
 	ignoreSignals uint32
 
+	// terminalReleased reports whether the terminal is released to another
+	// process, see [Program.releaseTerminal]. The program ignores signals
+	// meanwhile.
+	terminalReleased atomic.Bool
+
+	// terminalLent reports whether the program itself lent the terminal to
+	// another process, see [Program.handOffTerminal]. The program leaves the
+	// terminal alone when it shuts down meanwhile. That's not so after a call
+	// to [Program.ReleaseTerminal]: the program still writes its final output.
+	terminalLent atomic.Bool
+
 	// once is used to stop the renderer.
 	once sync.Once
 
@@ -789,7 +800,7 @@ func (p *Program) handleSignals() chan struct{} {
 				return
 
 			case s := <-sig:
-				if atomic.LoadUint32(&p.ignoreSignals) != 0 {
+				if p.ignoringSignals() {
 					continue
 				}
 				var msg Msg = QuitMsg{}
@@ -1238,6 +1249,11 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 	}
 	p.ranOnce = true
 
+	// A previous run may have ended while its terminal was released, see
+	// [Program.takeBackTerminal]. This run takes the terminal anew.
+	p.terminalReleased.Store(false)
+	p.terminalLent.Store(false)
+
 	p.handlers = channelHandlers{}
 	cmds := make(chan Cmd)
 
@@ -1484,7 +1500,10 @@ func (p *Program) Quit() {
 //
 // If [Program.Run] is concurrently initializing, Kill will wait for it to
 // finish before performing shutdown. This prevents data races that could
-// occur when Kill reads fields that Run is still setting up.
+// occur when Kill reads fields that Run is still setting up. For the same
+// reason, Kill waits for the program to finish handing the terminal to an
+// [Exec] command or taking it back, which can take up to about a second when
+// the terminal is slow to reply.
 func (p *Program) Kill() {
 	// Wait for Run() to finish initializing before calling shutdown().
 	// This prevents data races between Run() writing to fields like
@@ -1582,6 +1601,15 @@ func (p *Program) shutdown(kill bool) {
 
 		p.shutdownInput()
 
+		// A lent terminal was restored when it was handed off, and another
+		// process, such as an Exec command, may be using it now: leave it
+		// alone. Closing the renderer again would write its reset sequences
+		// once more, and restoring the terminal would undo the modes the other
+		// process set.
+		if p.terminalLent.Load() {
+			return
+		}
+
 		if p.renderer != nil {
 			p.stopRenderer(kill)
 		}
@@ -1659,7 +1687,7 @@ func (p *Program) ReleaseTerminal() error {
 }
 
 func (p *Program) releaseTerminal(reset bool) error {
-	atomic.StoreUint32(&p.ignoreSignals, 1)
+	p.terminalReleased.Store(true)
 	if p.cancelReader != nil {
 		p.cancelReader.Cancel()
 		p.waitForReadLoop()
@@ -1687,11 +1715,53 @@ func (p *Program) releaseTerminal(reset bool) error {
 	return p.restoreTerminalState()
 }
 
+// handOffTerminal releases the terminal to another process, such as an Exec
+// command, or the shell when the program suspends. It holds runMu, as Kill
+// does, so that a concurrent Kill doesn't tear down the input the release is
+// still using. Once the program is shutting down there is nothing to hand off,
+// and it returns [ErrProgramKilled].
+func (p *Program) handOffTerminal(reset bool) error {
+	p.runMu.Lock()
+	defer p.runMu.Unlock()
+
+	if p.ctx.Err() != nil {
+		return ErrProgramKilled
+	}
+	if err := p.releaseTerminal(reset); err != nil {
+		return err
+	}
+	p.terminalLent.Store(true)
+	return nil
+}
+
+// takeBackTerminal restores the terminal after [Program.handOffTerminal],
+// holding runMu like it. If the program started shutting down meanwhile, it
+// leaves the terminal lent. Shutdown restores the terminal once, and
+// taking it back after that would leave it in raw mode when the program exits.
+// Shutdown in turn leaves a lent terminal alone.
+func (p *Program) takeBackTerminal() error {
+	p.runMu.Lock()
+	defer p.runMu.Unlock()
+
+	if p.ctx.Err() != nil {
+		return nil
+	}
+	return p.RestoreTerminal()
+}
+
+// ignoringSignals reports whether the program ignores SIGINT and SIGTERM: when
+// it runs [WithoutSignals], or while its terminal is released to another
+// process, which gets the signals instead.
+func (p *Program) ignoringSignals() bool {
+	return atomic.LoadUint32(&p.ignoreSignals) != 0 || p.terminalReleased.Load()
+}
+
 // RestoreTerminal reinitializes the Program's input reader, restores the
 // terminal to the former state when the program was running, and repaints.
 // Use it to reinitialize a Program after running ReleaseTerminal.
 func (p *Program) RestoreTerminal() error {
-	atomic.StoreUint32(&p.ignoreSignals, 0)
+	p.terminalReleased.Store(false)
+	p.terminalLent.Store(false)
 
 	if err := p.initTerminal(); err != nil {
 		return err
