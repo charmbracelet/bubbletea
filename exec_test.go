@@ -424,6 +424,53 @@ func TestProgramShutdownDuringExec(t *testing.T) {
 	}
 }
 
+// TestShutdownAfterReleaseTerminalWritesOutput checks that a program that
+// called ReleaseTerminal itself, and quits without RestoreTerminal, still
+// writes its final output. Only a terminal lent to a command is left alone.
+func TestShutdownAfterReleaseTerminalWritesOutput(t *testing.T) {
+	t.Parallel()
+	in, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close() //nolint:errcheck
+	defer w.Close()  //nolint:errcheck
+
+	type releaseMsg struct{}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var (
+		p   *Program
+		out safeBuffer
+	)
+	p = NewProgram(quitLifecycleModel{onUpdate: func(msg Msg) Cmd {
+		if _, ok := msg.(releaseMsg); !ok {
+			return nil
+		}
+		if err := p.ReleaseTerminal(); err != nil {
+			t.Error(err)
+		}
+		return Sequence(Raw("QUEUED"), Println("PRINTED"), Quit)
+	}},
+		WithContext(ctx),
+		WithInput(in),
+		WithOutput(&out),
+		WithWindowSize(80, 24),
+		WithoutSignalHandler(),
+	)
+	go p.Send(releaseMsg{})
+	if _, err := p.Run(); err != nil {
+		t.Fatal(err)
+	}
+
+	output := out.since(0)
+	for _, want := range []string{"QUEUED", "PRINTED"} {
+		if !strings.Contains(output, want) {
+			t.Errorf("expected %q in the output, got %q", want, output)
+		}
+	}
+}
+
 // TestKillRacesExec checks that Kill is safe to call while the event loop
 // hands the terminal to an Exec command and takes it back (#1923). Kill is
 // called as the command is sent, without waiting for the event loop, so it

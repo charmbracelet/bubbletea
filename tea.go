@@ -619,8 +619,14 @@ type Program struct {
 
 	// terminalReleased reports whether the terminal is released to another
 	// process, see [Program.releaseTerminal]. The program ignores signals
-	// meanwhile, and leaves the terminal alone when it shuts down.
+	// meanwhile.
 	terminalReleased atomic.Bool
+
+	// terminalLent reports whether the program itself lent the terminal to
+	// another process, see [Program.handOffTerminal]. The program leaves the
+	// terminal alone when it shuts down meanwhile. That's not so after a call
+	// to [Program.ReleaseTerminal]: the program still writes its final output.
+	terminalLent atomic.Bool
 
 	// once is used to stop the renderer.
 	once sync.Once
@@ -1246,6 +1252,7 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 	// A previous run may have ended while its terminal was released, see
 	// [Program.takeBackTerminal]. This run takes the terminal anew.
 	p.terminalReleased.Store(false)
+	p.terminalLent.Store(false)
 
 	p.handlers = channelHandlers{}
 	cmds := make(chan Cmd)
@@ -1594,12 +1601,12 @@ func (p *Program) shutdown(kill bool) {
 
 		p.shutdownInput()
 
-		// A released terminal was restored when it was released, and another
+		// A lent terminal was restored when it was handed off, and another
 		// process, such as an Exec command, may be using it now: leave it
 		// alone. Closing the renderer again would write its reset sequences
 		// once more, and restoring the terminal would undo the modes the other
 		// process set.
-		if p.terminalReleased.Load() {
+		if p.terminalLent.Load() {
 			return
 		}
 
@@ -1720,14 +1727,18 @@ func (p *Program) handOffTerminal(reset bool) error {
 	if p.ctx.Err() != nil {
 		return ErrProgramKilled
 	}
-	return p.releaseTerminal(reset)
+	if err := p.releaseTerminal(reset); err != nil {
+		return err
+	}
+	p.terminalLent.Store(true)
+	return nil
 }
 
 // takeBackTerminal restores the terminal after [Program.handOffTerminal],
 // holding runMu like it. If the program started shutting down meanwhile, it
-// leaves the terminal released. Shutdown restores the terminal once, and
+// leaves the terminal lent. Shutdown restores the terminal once, and
 // taking it back after that would leave it in raw mode when the program exits.
-// Shutdown in turn leaves a released terminal alone.
+// Shutdown in turn leaves a lent terminal alone.
 func (p *Program) takeBackTerminal() error {
 	p.runMu.Lock()
 	defer p.runMu.Unlock()
@@ -1735,6 +1746,7 @@ func (p *Program) takeBackTerminal() error {
 	if p.ctx.Err() != nil {
 		return nil
 	}
+	p.terminalLent.Store(false)
 	return p.RestoreTerminal()
 }
 
