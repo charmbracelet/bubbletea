@@ -424,6 +424,41 @@ func TestProgramShutdownDuringExec(t *testing.T) {
 	}
 }
 
+// A program that restores the terminal while a command runs has it back, so a
+// shutdown has to clean it up.
+func TestKillAfterRestoreTerminalDuringExec(t *testing.T) {
+	t.Parallel()
+	const (
+		enterAlt = "\x1b[?1049h"
+		leaveAlt = "\x1b[?1049l"
+	)
+	var out safeBuffer
+	c := newBlockingExecCommand()
+	m := initCmdModel{cmd: Exec(c, nil), altScreen: true}
+	p, result := startExecProgram(t, c, m, WithOutput(&out))
+
+	waitForExec(t, c)
+	if err := p.RestoreTerminal(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for strings.Count(out.since(0), enterAlt) < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the alt screen did not come back, got output: %q", out.since(0))
+		}
+		time.Sleep(time.Millisecond)
+	}
+	p.Kill()
+	c.end()
+	runUntilKilled(t, result)
+
+	output := out.since(0)
+	enter, leave := strings.Count(output, enterAlt), strings.Count(output, leaveAlt)
+	if enter != leave {
+		t.Errorf("alt screen enter/leave unbalanced: enters=%d leaves=%d (output: %q)", enter, leave, output)
+	}
+}
+
 // TestShutdownAfterReleaseTerminalWritesOutput checks that a program that
 // called ReleaseTerminal itself, and quits without RestoreTerminal, still
 // writes its final output. Only a terminal lent to a command is left alone.

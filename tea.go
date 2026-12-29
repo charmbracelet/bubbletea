@@ -1746,7 +1746,6 @@ func (p *Program) takeBackTerminal() error {
 	if p.ctx.Err() != nil {
 		return nil
 	}
-	p.terminalLent.Store(false)
 	return p.RestoreTerminal()
 }
 
@@ -1762,6 +1761,7 @@ func (p *Program) ignoringSignals() bool {
 // Use it to reinitialize a Program after running ReleaseTerminal.
 func (p *Program) RestoreTerminal() error {
 	p.terminalReleased.Store(false)
+	p.terminalLent.Store(false)
 
 	if err := p.initTerminal(); err != nil {
 		return err
