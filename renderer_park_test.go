@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
@@ -155,8 +156,8 @@ func newParkHarness(t *testing.T, fps int, opts ...ProgramOption) *parkHarness {
 func (h *parkHarness) waitParked() {
 	h.t.Helper()
 
-	// Parked means no tick for well over a frame. The ticker runs for about
-	// half a second of unchanged frames before it stops.
+	// Parked means no tick for well over a frame. The ticker runs for two
+	// unchanged frames before it stops.
 	quiet := 6 * h.frame
 	deadline := time.Now().Add(10 * time.Second)
 	n := h.r.count()
@@ -250,6 +251,34 @@ func TestRendererStopsTickingWhenIdle(t *testing.T) {
 	}
 }
 
+// The ticker stops after two frames with nothing to draw, whatever the frame
+// rate, so a program that changes once a second doesn't tick in between.
+func TestRendererStopsTickingSoonAfterDrawing(t *testing.T) {
+	t.Parallel()
+
+	for _, fps := range []int{30, 60, 120} {
+		t.Run(strconv.Itoa(fps), func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				h := newParkHarness(t, fps, WithoutSignalHandler())
+				h.waitParked()
+
+				frames, idle := h.r.frames(), h.r.idle()
+				h.setView(func(v *View) { v.Content = "second" })
+				time.Sleep(time.Second)
+
+				if drew := h.r.frames() - frames; drew != 1 {
+					t.Errorf("drew %d frames for one change, want 1", drew)
+				}
+				if ticks := h.r.idle() - idle; ticks != 2 {
+					t.Errorf("ticked %d times with nothing to draw, want 2", ticks)
+				}
+			})
+		})
+	}
+}
+
 // Every way of giving the renderer work must wake it.
 func TestRendererWakes(t *testing.T) {
 	t.Parallel()
@@ -312,12 +341,12 @@ func TestRendererDrawsRightAway(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name string
-		fps  int
+		name      string
+		idleTicks int
 	}{
-		// After a tick with nothing to draw, the ticker keeps running at 4
-		// FPS and stops at 2 FPS.
-		{"ticking", 4},
+		// The ticker keeps running after one tick with nothing to draw and
+		// stops after two.
+		{"ticking", 1},
 		{"parked", 2},
 	}
 
@@ -325,9 +354,11 @@ func TestRendererDrawsRightAway(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			h := newParkHarness(t, tc.fps)
+			h := newParkHarness(t, 4)
 			h.waitOutput(0, 5*time.Second, "first")
-			h.waitIdleTick()
+			for range tc.idleTicks {
+				h.waitIdleTick()
+			}
 
 			mark := h.out.Len()
 			h.setView(func(v *View) { v.Content = "second" })
