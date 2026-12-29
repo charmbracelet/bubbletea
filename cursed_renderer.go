@@ -905,6 +905,11 @@ func (s *cursedRenderer) resize(w, h int) {
 	// alt screen mode, we always want to redraw because some terminals
 	// would scroll the screen and our content would be lost.
 	s.scr.Erase()
+	// A terminal that gets wider may have no tab stops in the new columns, so
+	// set them again.
+	if s.hardTabs && w != s.width {
+		_, _ = s.scr.WriteString(ansi.SetTabEvery8Columns)
+	}
 	s.width, s.height = w, h
 	s.scr.Resize(s.width, s.height)
 	s.pendingErase = true
