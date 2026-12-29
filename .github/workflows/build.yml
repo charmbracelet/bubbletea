@@ -1,5 +1,13 @@
 name: build
+
 on: [push, pull_request]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -21,6 +29,7 @@ jobs:
 
   test-wasm:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -29,6 +38,8 @@ jobs:
           - { goos: js,     goarch: wasm }
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
       - uses: actions/setup-go@v7
         with:
           go-version-file: ./go.mod
@@ -46,6 +57,7 @@ jobs:
   build-examples-wasm:
     if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -54,6 +66,8 @@ jobs:
           - { goos: js,     goarch: wasm }
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
       - uses: actions/setup-go@v7
         with:
           go-version-file: ./examples/go.mod
