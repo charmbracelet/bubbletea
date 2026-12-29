@@ -351,7 +351,11 @@ func canQueryNotifications(env uv.Environ) bool {
 // or "" if there is nothing to send. id is used for OSC 99 when n has no ID,
 // and clicks enables click reports.
 func notificationSequence(proto notifyProtocol, n Notification, id string, clicks bool, env uv.Environ) string {
-	title, body := n.Title, n.Body
+	// Clean first: a title or body made only of control characters is
+	// empty once cleaned, and must not produce an empty notification or
+	// hide a real body behind an empty title.
+	title := cleanNotificationText(n.Title, proto != notifyOSC99)
+	body := cleanNotificationText(n.Body, proto != notifyOSC99)
 	if title == "" {
 		title, body = body, ""
 	}
@@ -362,13 +366,13 @@ func notificationSequence(proto notifyProtocol, n Notification, id string, click
 	var seq string
 	switch proto {
 	case notifyOSC9:
-		text := cleanNotificationText(title, true)
+		text := title
 		if body != "" {
-			text += ": " + cleanNotificationText(body, true)
+			text += ": " + body
 		}
 		seq = ansi.Notify(text)
 	case notifyOSC777:
-		seq = ansi.URxvtExt("notify", cleanNotificationText(title, true), cleanNotificationText(body, true))
+		seq = ansi.URxvtExt("notify", title, body)
 	case notifyOSC99:
 		if userID := cleanNotificationID(n.ID); userID != "" {
 			id = userID
@@ -512,6 +516,9 @@ func parseNotificationReply(seq string) Msg {
 		}
 		return notificationQueryReplyMsg{clicks: clicks}
 	case "":
+		if id == "" {
+			return nil
+		}
 		return NotificationClickedMsg{ID: id}
 	}
 	return nil
