@@ -7,7 +7,8 @@ import uv "github.com/charmbracelet/ultraviolet"
 // running in a remote session like SSH. In that case, using [os.Getenv] would
 // return the server's environment variables, not the client's.
 //
-// This message is sent to the program when it starts.
+// This message is sent to the program when it starts. It contains a snapshot
+// that can be modified without changing the program environment.
 //
 // Example:
 //

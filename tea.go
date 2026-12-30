@@ -34,6 +34,7 @@ import (
 	"os/signal"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1377,7 +1378,7 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 	p.renderer.resize(resizeMsg.Width, resizeMsg.Height)
 
 	// Send the environment variables used by the program.
-	go p.send(run.ctx, EnvMsg(p.environ))
+	go p.send(run.ctx, EnvMsg(slices.Clone(p.environ)))
 
 	// Pick a notification protocol from the environment. The terminal's
 	// replies to the support check may upgrade it. See [notifyProtocolFromEnv].
