@@ -227,7 +227,8 @@ func (p *Program) imageReply(msg Msg) {
 		}
 	case uv.PrimaryDeviceAttributesEvent:
 		switch {
-		case !running:
+		case !running || q.probing:
+			// While tmux is checking passthrough, no image query has been sent.
 			p.da1Answered()
 			return
 		case !q.answered && q.da1Ahead > 0:
