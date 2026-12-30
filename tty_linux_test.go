@@ -5,6 +5,7 @@ package tea
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -140,6 +141,28 @@ func isCanonical(t *testing.T, f *os.File) bool {
 		t.Fatal(err)
 	}
 	return termios.Lflag&unix.ICANON != 0
+}
+
+// A Program killed before Run starts must still leave the terminal as it
+// found it: the killed Run enters raw mode and must restore it while shutting
+// down, instead of returning with the terminal left raw.
+func TestKillBeforeRunRestoresTerminal(t *testing.T) {
+	t.Parallel()
+	pts := openPty(t)
+	if !isCanonical(t, pts) {
+		t.Fatal("expected a new terminal to be in canonical mode")
+	}
+
+	p := NewProgram(&testModel{}, WithInput(pts), WithOutput(pts), WithoutSignals(),
+		WithEnvironment([]string{"TERM=xterm-256color", "SSH_TTY=/dev/pts/0"}))
+	p.Kill()
+	_, err := p.Run()
+	if !errors.Is(err, ErrProgramKilled) {
+		t.Fatalf("expected ErrProgramKilled, got %v", err)
+	}
+	if !isCanonical(t, pts) {
+		t.Error("Run after Kill left the terminal in raw mode")
+	}
 }
 
 // rawModeExecCommand is an ExecCommand that, like an editor, puts the
