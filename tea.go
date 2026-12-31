@@ -900,15 +900,28 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 			return model, err
 
 		case msg := <-p.msgs:
+			// A command run by a Sequence or a Batch waits to hear whether its
+			// message ended the program, which the filter decides: it may drop
+			// or replace a QuitMsg, or turn another message into one.
+			var ack chan<- bool
+			if m, ok := msg.(awaitedMsg); ok {
+				msg, ack = m.msg, m.done
+			}
 			msg = p.translateInputEvent(msg)
 
 			if size, ok := msg.(WindowSizeMsg); ok && !isPlausibleWindowSize(size.Width, size.Height) {
+				if ack != nil {
+					ack <- false
+				}
 				continue
 			}
 
 			// Filter messages.
 			if p.filter != nil {
 				msg = p.filter(model, msg)
+			}
+			if ack != nil {
+				ack <- isTerminalMsg(msg)
 			}
 			if msg == nil {
 				continue
@@ -1119,35 +1132,73 @@ func (p *Program) wakeRenderer() {
 	}
 }
 
-func (p *Program) execSequenceMsg(run *runState, msg sequenceMsg) {
+// awaitedMsg carries the message of a command run by a Sequence or a Batch to
+// the event loop, which answers on done whether the message, once the filter
+// has seen it, ended the program.
+type awaitedMsg struct {
+	msg  Msg
+	done chan<- bool
+}
+
+// isTerminalMsg reports whether msg ends the event loop.
+func isTerminalMsg(msg Msg) bool {
+	switch msg.(type) {
+	case QuitMsg, InterruptMsg:
+		return true
+	}
+	return false
+}
+
+// sendAndAwait sends msg to the event loop and reports whether it ended the
+// program, or whether the run is over.
+func (p *Program) sendAndAwait(run *runState, msg Msg) bool {
+	done := make(chan bool, 1)
+	p.send(run.ctx, awaitedMsg{msg: msg, done: done})
+	select {
+	case stopped := <-done:
+		return stopped
+	case <-run.ctx.Done():
+		return true
+	}
+}
+
+// execSequenceMsg runs the commands of a Sequence one at a time, in order. It
+// stops when one of them ends the program, so that later commands don't run
+// after Quit, and reports whether it did.
+func (p *Program) execSequenceMsg(run *runState, msg sequenceMsg) (stop bool) {
 	if !p.disableCatchPanics {
 		defer run.recoverPanic()
 	}
 
-	// Execute commands one at a time, in order.
 	for _, cmd := range msg {
 		if cmd == nil {
 			continue
 		}
-		msg := cmd()
-		switch msg := msg.(type) {
-		case BatchMsg:
-			p.execBatchMsg(run, msg)
-		case sequenceMsg:
-			p.execSequenceMsg(run, msg)
-		default:
-			p.send(run.ctx, msg)
+		if run.ctx.Err() != nil || p.execCmdMsg(run, cmd()) {
+			return true
 		}
+	}
+	return false
+}
+
+// execCmdMsg delivers the message of a command run by a Sequence or a Batch,
+// running a nested Batch or Sequence, and reports whether the program ended.
+func (p *Program) execCmdMsg(run *runState, msg Msg) bool {
+	switch msg := msg.(type) {
+	case BatchMsg:
+		return p.execBatchMsg(run, msg)
+	case sequenceMsg:
+		return p.execSequenceMsg(run, msg)
+	default:
+		return p.sendAndAwait(run, msg)
 	}
 }
 
-func (p *Program) execBatchMsg(run *runState, msg BatchMsg) {
-	if !p.disableCatchPanics {
-		defer run.recoverPanic()
-	}
-
-	// Execute commands one at a time.
+// execBatchMsg runs the commands of a Batch concurrently, waits for them, and
+// reports whether one of them ended the program.
+func (p *Program) execBatchMsg(run *runState, msg BatchMsg) bool {
 	var wg sync.WaitGroup
+	var stopped atomic.Bool
 	for _, cmd := range msg {
 		if cmd == nil {
 			continue
@@ -1160,19 +1211,14 @@ func (p *Program) execBatchMsg(run *runState, msg BatchMsg) {
 				defer run.recoverPanic()
 			}
 
-			msg := cmd()
-			switch msg := msg.(type) {
-			case BatchMsg:
-				p.execBatchMsg(run, msg)
-			case sequenceMsg:
-				p.execSequenceMsg(run, msg)
-			default:
-				p.send(run.ctx, msg)
+			if p.execCmdMsg(run, cmd()) {
+				stopped.Store(true)
 			}
 		}()
 	}
 
-	wg.Wait() // wait for all commands from batch msg to finish
+	wg.Wait()
+	return stopped.Load()
 }
 
 // shouldQuerySynchronizedOutput determines whether the terminal should be
