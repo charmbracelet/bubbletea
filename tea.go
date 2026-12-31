@@ -628,7 +628,8 @@ type Program struct {
 	// to [Program.ReleaseTerminal]: the program still writes its final output.
 	terminalLent atomic.Bool
 
-	// once is used to stop the renderer.
+	// once is used to stop the renderer. It is armed by startRenderer and
+	// spent while no renderer goroutine is running.
 	once sync.Once
 
 	// rendererDone is used to stop the renderer.
@@ -725,6 +726,11 @@ func NewProgram(model Model, opts ...ProgramOption) *Program {
 		rendererDone: make(chan struct{}),
 		rendererWake: make(chan struct{}, 1),
 	}
+
+	// No renderer goroutine is running yet, so there is nothing for
+	// stopRenderer to signal: if Run fails before startRenderer (which
+	// resets once), a later Kill would block forever on rendererDone.
+	p.once.Do(func() {})
 
 	// Apply all options to the program.
 	for _, opt := range opts {
