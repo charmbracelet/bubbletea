@@ -586,7 +586,8 @@ type Program struct {
 	output    io.Writer
 	outputBuf bytes.Buffer // buffer used to queue commands to be sent to the output
 
-	// ttyOutput is null if output is not a TTY.
+	// ttyOutput is null if output is not a TTY. It is set only once, as the
+	// resize listener reads it while the terminal is restored.
 	ttyOutput           term.File
 	previousOutputState *term.State
 	renderer            renderer
