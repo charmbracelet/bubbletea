@@ -42,7 +42,9 @@ func TestPanicTraceAfterAltScreen(t *testing.T) {
 		cmd  Cmd
 	}{
 		{"command", boom},
-		{"batch", func() Msg { return BatchMsg{boom, boom} }},
+		// One panic only: a second may be logged after Run returns, and race the
+		// restoring of os.Stderr.
+		{"batch", func() Msg { return BatchMsg{boom} }},
 		{"sequence", func() Msg { return sequenceMsg{boom} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
