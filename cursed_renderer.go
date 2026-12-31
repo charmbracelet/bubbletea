@@ -416,9 +416,7 @@ func (s *cursedRenderer) flushLocked(closing bool) (bool, error) {
 	held := frameArea
 	held.Max.Y = min(held.Max.Y, s.height)
 	if !s.starting && !closing && !s.pendingErase && !s.imgDirty && !s.keysOwed && s.lastView != nil && viewEquals(s.lastView, &view) && held == s.cellbuf.Bounds() {
-		// No visual changes, but OnMouse is a closure that can capture
-		// updated model state even when the drawn content is unchanged.
-		s.lastView.OnMouse = view.OnMouse
+		// No changes, nothing to do.
 		return false, nil
 	}
 
@@ -873,6 +871,11 @@ func (s *cursedRenderer) render(v View) {
 		}
 	}
 	v.Content = expandTabs(v.Content, s.cellbuf.Method)
+	if viewEquals(s.lastView, &v) {
+		// There may be no flush for an unchanged view, but its handler can
+		// have captured newer model state.
+		s.lastView.OnMouse = v.OnMouse
+	}
 	s.view = v
 	s.viewStale = false
 }

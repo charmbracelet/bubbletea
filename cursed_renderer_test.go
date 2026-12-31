@@ -935,10 +935,7 @@ func TestCursedRenderer_onMouseUsesLatestHandler(t *testing.T) {
 		hits = append(hits, 2)
 		return nil
 	}
-	r.render(view2)
-	if _, err := r.flush(false); err != nil {
-		t.Fatal(err)
-	}
+	r.render(view2) // no flush: an idle renderer has nothing to draw
 
 	if cmd := r.onMouse(MouseClickMsg{X: 0, Y: 0, Button: MouseLeft}); cmd != nil {
 		_ = cmd()
