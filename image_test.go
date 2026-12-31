@@ -595,8 +595,19 @@ func TestChooseImageProtocol(t *testing.T) {
 		{"tmux in iterm2", []string{"TMUX=/tmp/tmux", "LC_TERMINAL=iTerm2"}, colorprofile.TrueColor, false, false, "", ImageProtocolHalfBlocks},
 		{"screen", []string{"TERM=screen", "STY=1.pts"}, colorprofile.TrueColor, true, true, "kitty(0.40.0)", ImageProtocolHalfBlocks},
 	} {
-		if got := chooseImageProtocol(tt.env, tt.profile, tt.kitty, tt.sixel, tt.version); got != tt.want {
+		if got := chooseImageProtocol(tt.env, tt.profile, &imageQuery{kitty: tt.kitty, sixel: tt.sixel, name: tt.version}); got != tt.want {
 			t.Errorf("%s: got %s, want %s", tt.name, got, tt.want)
+		}
+	}
+
+	// A terminal that says what it supports doesn't need a name we know.
+	q := &imageQuery{kittyFeatures: true, sixel: true, name: "new 1.0"}
+	for profile, want := range map[colorprofile.Profile]ImageProtocol{
+		colorprofile.TrueColor: ImageProtocolKitty,
+		colorprofile.ANSI:      ImageProtocolSixel,
+	} {
+		if got := chooseImageProtocol([]string{"TERM=xterm-256color"}, profile, q); got != want {
+			t.Errorf("feature query, %s: got %s, want %s", profile, got, want)
 		}
 	}
 }
@@ -672,6 +683,14 @@ func TestImageSupportQuery(t *testing.T) {
 		slow          bool // the check waits for its timeout
 	}{
 		{"kitty", []string{"TERM=xterm-kitty"}, kittyOK + "\x1bP>|kitty(0.40.0)\x1b\\" + cellSize + "\x1b[?62;52c", ImageProtocolKitty, false, false},
+		// A terminal we don't know by name can say what it supports.
+		{"feature query", []string{"TERM=xterm-256color"}, kittyOK + "\x1b_Gi=7578,e=T,f=100,U=1;OK\x1b\\" + "\x1bP>|new 1.0\x1b\\" + cellSize + "\x1b[?62;4;22c", ImageProtocolKitty, false, false},
+		{"feature query, no placeholders", []string{"TERM=xterm-256color"}, kittyOK + "\x1b_Gi=7578,e=T,f=100;OK\x1b\\" + cellSize + "\x1b[?62;4;22c", ImageProtocolSixel, false, false},
+		{"feature query, no PNG", []string{"TERM=xterm-256color"}, kittyOK + "\x1b_Gi=7578,e=T,U=1;OK\x1b\\" + cellSize + "\x1b[?62;4;22c", ImageProtocolSixel, false, false},
+		{"feature query, not understood", []string{"TERM=xterm-256color"}, kittyOK + "\x1b_Gi=7578;OK\x1b\\" + cellSize + "\x1b[?62;4;22c", ImageProtocolSixel, false, false},
+		{"feature query, error", []string{"TERM=xterm-256color"}, kittyOK + "\x1b_Gi=7578,f=100,U=1;EINVAL:no data\x1b\\" + cellSize + "\x1b[?62;4;22c", ImageProtocolSixel, false, false},
+		{"tmux, feature query", []string{"TERM=tmux-256color", "TMUX=/tmp/tmux"}, "\x1bP>|tmux 3.5\x1b\\" + cellSize + "\x1b[?1;2;4c" +
+			kittyOK + "\x1b_Gi=7578,e=T,f=100,U=1;OK\x1b\\" + "\x1bP>|new 1.0\x1b\\" + "\x1b[?62;52c", ImageProtocolKitty, false, false},
 		{"sixel", []string{"TERM=foot"}, "\x1bP>|foot(1.20.0)\x1b\\" + cellSize + "\x1b[?62;4;22c", ImageProtocolSixel, false, false},
 		{"no graphics", []string{"TERM=xterm-256color"}, cellSize + "\x1b[?62;22c", ImageProtocolHalfBlocks, false, false},
 		// tmux answers first, then the terminal it runs in, through
@@ -744,6 +763,9 @@ func TestImageSupportQuery(t *testing.T) {
 			// queries until the check ends, and only when they go through
 			// passthrough.
 			out := term.String()
+			if asked := strings.Contains(out, "a=q,i=7578,e=T,f=100,U=1"); asked == tt.noPassthrough {
+				t.Errorf("asked for Kitty features: %v, want %v", asked, !tt.noPassthrough)
+			}
 			query := strings.Index(out, "\x1bPtmux;")
 			off := strings.Index(out, ansi.ResetModifyOtherKeys)
 			on := strings.Index(out, ansi.SetModifyOtherKeys2)

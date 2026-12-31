@@ -2,6 +2,7 @@ package tea
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"slices"
@@ -18,6 +19,11 @@ import (
 // kittyQueryID is the image ID of the Kitty graphics query. The reply
 // carries it, so it tells our reply apart from others.
 const kittyQueryID = 7577
+
+// kittyFeatureQueryID is the image ID of the Kitty feature query. It differs
+// from [kittyQueryID] as terminals without feature queries may answer it like
+// any other query, or not at all.
+const kittyFeatureQueryID = 7578
 
 // imageQueryTimeout is how long to wait for the terminal to answer the image
 // support queries. Terminals answer the primary device attributes query last,
@@ -42,11 +48,12 @@ type imageQuery struct {
 	protocol ImageProtocol // the result, once done
 	timer    *time.Timer
 
-	kitty   bool   // the terminal answered the Kitty graphics query
-	sixel   bool   // the terminal, or tmux, supports Sixel
-	name    string // the terminal's name, from XTVERSION
-	da1     int    // the primary device attributes answers so far
-	da1Want int    // the primary device attributes answers expected
+	kitty         bool   // the terminal answered the Kitty graphics query
+	kittyFeatures bool   // the terminal said it draws Kitty images the way we send them
+	sixel         bool   // the terminal, or tmux, supports Sixel
+	name          string // the terminal's name, from XTVERSION
+	da1           int    // the primary device attributes answers so far
+	da1Want       int    // the primary device attributes answers expected
 
 	// answered is set once the terminal answered one of the check's queries
 	// that it answers before the DA1 request: the Kitty query, the cell size,
@@ -140,6 +147,9 @@ func (p *Program) sendImageQueries(passthrough bool) {
 		}
 		o := kitty.Options{Action: kitty.Query, ID: kittyQueryID, Format: kitty.RGB, ImageWidth: 1, ImageHeight: 1}
 		seq.WriteString(wrap(ansi.KittyGraphics([]byte("AAAA"), o.Options()...)))
+		// Ask about PNG images placed with Unicode placeholders, see
+		// [kittyUpload]. The answer repeats the keys the terminal supports.
+		seq.WriteString(wrap(ansi.KittyGraphics(nil, "a=q", fmt.Sprintf("i=%d", kittyFeatureQueryID), "e=T", "f=100", "U=1")))
 		seq.WriteString(wrap(ansi.RequestNameVersion))
 		if mux == muxTmux {
 			seq.WriteString(wrap(ansi.RequestPrimaryDeviceAttributes))
@@ -215,9 +225,15 @@ func (p *Program) imageReply(msg Msg) {
 	running := q.state == imageQueryRunning
 	switch msg := msg.(type) {
 	case uv.KittyGraphicsEvent:
-		if msg.Options.ID == kittyQueryID && (q.state != imageQueryDone || q.da1 < q.da1Want) {
+		o := msg.Options
+		if (o.ID == kittyQueryID || o.ID == kittyFeatureQueryID) && (q.state != imageQueryDone || q.da1 < q.da1Want) {
 			q.answered = q.answered || running
-			q.kitty = q.kitty || string(msg.Payload) == "OK"
+			ok := string(msg.Payload) == "OK"
+			if o.ID == kittyQueryID {
+				q.kitty = q.kitty || ok
+			} else {
+				q.kittyFeatures = q.kittyFeatures || ok && o.VirtualPlacement && o.Format == kitty.PNG
+			}
 			p.pickImageProtocol()
 		}
 	case TerminalVersionMsg:
@@ -343,7 +359,7 @@ func (p *Program) pickImageProtocol() {
 		if p.profile != nil {
 			profile = *p.profile
 		}
-		q.protocol = chooseImageProtocol(p.environ, profile, q.kitty, q.sixel, q.name)
+		q.protocol = chooseImageProtocol(p.environ, profile, q)
 	}
 	p.updateImageCaps()
 }
@@ -386,10 +402,10 @@ func (q *imageQuery) support() ImageSupportMsg {
 // chooseImageProtocol picks the best way to draw images from what the
 // terminal told about itself. In order of preference:
 //
-//   - Kitty graphics, in kitty, Ghostty and Rex, which also support the
-//     Unicode placeholders images are placed with. Other terminals answering
-//     the Kitty query don't, so they're left out. Images are placed with
-//     colored text, so it needs at least 256 colors.
+//   - Kitty graphics, when the terminal says it supports the Unicode
+//     placeholders images are placed with. Kitty, Ghostty and Rex are also
+//     known by name, for versions that support them but can't say so. Images
+//     are placed with colored text, so it needs at least 256 colors.
 //   - iTerm2 inline images, in iTerm2, WezTerm, and mintty, outside tmux:
 //     it can't place them.
 //   - Sixel, when the terminal reports it. Inside tmux, that's when both
@@ -399,23 +415,24 @@ func (q *imageQuery) support() ImageSupportMsg {
 //
 // Inside GNU screen, which can't pass graphics through, it's always half
 // blocks.
-func chooseImageProtocol(env uv.Environ, profile colorprofile.Profile, kitty, sixel bool, name string) ImageProtocol {
+func chooseImageProtocol(env uv.Environ, profile colorprofile.Profile, q *imageQuery) ImageProtocol {
 	mux := multiplexer(env)
 	if mux == muxScreen {
 		return ImageProtocolHalfBlocks
 	}
 	term := strings.ToLower(strings.Join([]string{
-		name, env.Getenv("TERM"), env.Getenv("TERM_PROGRAM"), env.Getenv("LC_TERMINAL"),
+		q.name, env.Getenv("TERM"), env.Getenv("TERM_PROGRAM"), env.Getenv("LC_TERMINAL"),
 	}, " "))
 	is := func(names ...string) bool {
 		return slices.ContainsFunc(names, func(n string) bool { return strings.Contains(term, n) })
 	}
+	placeholders := q.kittyFeatures || q.kitty && (is("kitty", "ghostty") || isRex(env, q.name))
 	switch {
-	case kitty && profile >= colorprofile.ANSI256 && (is("kitty", "ghostty") || isRex(env, name)):
+	case placeholders && profile >= colorprofile.ANSI256:
 		return ImageProtocolKitty
 	case mux == "" && is("iterm", "wezterm", "mintty"):
 		return ImageProtocolITerm2
-	case sixel:
+	case q.sixel:
 		return ImageProtocolSixel
 	default:
 		return ImageProtocolHalfBlocks
