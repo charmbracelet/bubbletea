@@ -628,9 +628,8 @@ type Program struct {
 	// to [Program.ReleaseTerminal]: the program still writes its final output.
 	terminalLent atomic.Bool
 
-	// once is used to stop the renderer. It is armed by startRenderer and
-	// spent while no renderer goroutine is running.
-	once sync.Once
+	// rendererRunning reports whether there is a renderer goroutine to stop.
+	rendererRunning atomic.Bool
 
 	// rendererDone is used to stop the renderer.
 	rendererDone chan struct{}
@@ -726,11 +725,6 @@ func NewProgram(model Model, opts ...ProgramOption) *Program {
 		rendererDone: make(chan struct{}),
 		rendererWake: make(chan struct{}, 1),
 	}
-
-	// No renderer goroutine is running yet, so there is nothing for
-	// stopRenderer to signal: if Run fails before startRenderer (which
-	// resets once), a later Kill would block forever on rendererDone.
-	p.once.Do(func() {})
 
 	// Apply all options to the program.
 	for _, opt := range opts {
@@ -1826,12 +1820,9 @@ func (p *Program) startRenderer() {
 	// still exiting can't stop the ticker of the next one.
 	ticker := time.NewTicker(framerate)
 
-	// Since the renderer can be restarted after a stop, we need to reset
-	// the done channel and its corresponding sync.Once.
-	p.once = sync.Once{}
-
 	// Start the renderer.
 	p.renderer.start()
+	p.rendererRunning.Store(true)
 	go func() {
 		defer ticker.Stop()
 
@@ -1916,9 +1907,9 @@ func (p *Program) flushFrame() (drew, ok bool) {
 // the last frame.
 func (p *Program) stopRenderer(kill bool) {
 	// Stop the renderer before acquiring the mutex to avoid a deadlock.
-	p.once.Do(func() {
+	if p.rendererRunning.CompareAndSwap(true, false) {
 		p.rendererDone <- struct{}{}
-	})
+	}
 
 	if !kill {
 		// flush locks the mutex
