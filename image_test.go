@@ -170,8 +170,6 @@ func TestImagesKitty(t *testing.T) {
 	it.golden()
 }
 
-// Sixel and iTerm2 images are drawn over the text, so they're drawn again
-// only when they move or the text renderer writes over them.
 // kittyShown is what a screen cell shows of a Kitty image.
 type kittyShown struct{ id, col, row int }
 
