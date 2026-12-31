@@ -850,6 +850,14 @@ func (s *cursedRenderer) render(v View) {
 		c.Color = snapshotColor(c.Color)
 		v.Cursor = &c
 	}
+	if v.ProgressBar != nil {
+		pb := *v.ProgressBar
+		v.ProgressBar = &pb
+	}
+	if v.ProgramStatus != nil {
+		ps := *v.ProgramStatus
+		v.ProgramStatus = &ps
+	}
 	// Keep our own copy of the arguments, so a model that reuses its slice
 	// can't change what we last reported.
 	if pr := v.ProgramResume; pr != nil {
