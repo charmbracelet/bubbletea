@@ -1226,12 +1226,16 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 	// actual run: replacing it unconditionally would swallow a
 	// [Program.Kill] issued before the program started, which works by
 	// cancelling the context created in NewProgram.
+	//
+	// Reset the shutdown guard on every run: a Kill before the first Run
+	// already consumed it, and this run still has to stop its renderer and
+	// restore the terminal on the way out.
+	p.shutdownOnce = sync.Once{}
 	if p.ranOnce {
 		p.ctxMu.Lock()
 		p.ctx, p.cancel = context.WithCancel(p.externalCtx)
 		p.ctxMu.Unlock()
 		p.errs = make(chan error, 1)
-		p.shutdownOnce = sync.Once{}
 		p.writeErrMu.Lock()
 		p.writeErr = nil
 		p.writeErrMu.Unlock()
