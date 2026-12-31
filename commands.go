@@ -53,7 +53,8 @@ func compactCmds[T ~[]Cmd](cmds []Cmd) Cmd {
 	}
 }
 
-// Every is a command that ticks in sync with the system clock. So, if you
+// Every returns a command that ticks in sync with the system clock.
+// Each invocation waits until the next duration boundary. So, if you
 // wanted to tick with the system clock every second, minute or hour you
 // could use this. It's also handy for having different things tick in sync.
 //
@@ -100,22 +101,15 @@ func compactCmds[T ~[]Cmd](cmds []Cmd) Cmd {
 //
 // Every is analogous to Tick in the Elm Architecture.
 func Every(duration time.Duration, fn func(time.Time) Msg) Cmd {
-	n := time.Now()
-	d := n.Truncate(duration).Add(duration).Sub(n)
-	t := time.NewTimer(d)
 	return func() Msg {
-		ts := <-t.C
-		t.Stop()
-		for len(t.C) > 0 {
-			<-t.C
-		}
-		return fn(ts)
+		n := time.Now()
+		d := n.Truncate(duration).Add(duration).Sub(n)
+		return fn(<-time.After(d))
 	}
 }
 
-// Tick produces a command at an interval independent of the system clock at
-// the given duration. That is, the timer begins precisely when invoked,
-// and runs for its entire duration.
+// Tick returns a command that ticks independently of the system clock.
+// Each invocation starts a new timer that runs for the full duration.
 //
 // To produce the command, pass a duration and a function which returns
 // a message containing the time at which the tick occurred.
@@ -152,14 +146,8 @@ func Every(duration time.Duration, fn func(time.Time) Msg) Cmd {
 //	    return m, nil
 //	}
 func Tick(d time.Duration, fn func(time.Time) Msg) Cmd {
-	t := time.NewTimer(d)
 	return func() Msg {
-		ts := <-t.C
-		t.Stop()
-		for len(t.C) > 0 {
-			<-t.C
-		}
-		return fn(ts)
+		return fn(<-time.After(d))
 	}
 }
 
