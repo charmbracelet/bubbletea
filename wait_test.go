@@ -6,41 +6,72 @@ import (
 	"time"
 )
 
-type waitQuitModel struct{}
-
-func (waitQuitModel) Init() Cmd                 { return Quit }
-func (m waitQuitModel) Update(Msg) (Model, Cmd) { return m, nil }
-func (waitQuitModel) View() View                { return NewView("") }
-
-// Wait called before (or concurrently with) Run must return once Run returns.
-func TestWaitBeforeRunReturns(t *testing.T) {
-	p := NewProgram(waitQuitModel{}, WithInput(nil), WithOutput(io.Discard), WithoutRenderer())
+// waitAsync returns a channel closed when p.Wait returns.
+func waitAsync(p *Program) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		p.Wait()
-		close(done)
 	}()
-	time.Sleep(50 * time.Millisecond)
-	if _, err := p.Run(); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("Wait did not return after Run returned")
-	}
+	return done
 }
 
-// Wait called after a Run finished and before the next Run starts returns,
-// and a Wait called during the second Run returns when it does.
-func TestWaitAcrossRuns(t *testing.T) {
-	p := NewProgram(waitQuitModel{}, WithInput(nil), WithOutput(io.Discard), WithoutRenderer())
+func TestWaitBeforeRun(t *testing.T) {
+	t.Parallel()
+	p := NewProgram(quitModel{}, WithInput(nil), WithOutput(io.Discard), WithoutRenderer())
+
+	waited := waitAsync(p)
+	time.Sleep(50 * time.Millisecond) // let Wait block before Run starts
 	if _, err := p.Run(); err != nil {
 		t.Fatal(err)
 	}
-	p.Wait()
-	if _, err := p.Run(); err != nil {
-		t.Fatal(err)
+	awaitQuitLifecycle(t, waited, "Wait called before Run")
+}
+
+func TestWaitDuringSecondRun(t *testing.T) {
+	t.Parallel()
+	started := make(chan struct{}, 1)
+	// Quit only after all startup messages: a leftover Send races the next Run.
+	startup := 0
+	onUpdate := func(msg Msg) Cmd {
+		switch msg.(type) {
+		case ColorProfileMsg, WindowSizeMsg, EnvMsg:
+			if startup++; startup%3 == 0 {
+				started <- struct{}{}
+			}
+		}
+		return nil
 	}
-	p.Wait()
+	p := NewProgram(
+		quitLifecycleModel{onUpdate: onUpdate},
+		WithInput(nil), WithOutput(io.Discard), WithoutRenderer(),
+	)
+	run := func() <-chan struct{} {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if _, err := p.Run(); err != nil {
+				t.Errorf("Run failed: %v", err)
+			}
+		}()
+		return done
+	}
+
+	first := run()
+	awaitQuitLifecycle(t, started, "first Run to start")
+	p.Quit()
+	awaitQuitLifecycle(t, first, "first Run")
+	awaitQuitLifecycle(t, waitAsync(p), "Wait between runs")
+
+	second := run()
+	awaitQuitLifecycle(t, started, "second Run to start")
+	waited := waitAsync(p)
+	select {
+	case <-waited:
+		t.Error("Wait returned while the second Run was still running")
+	case <-time.After(50 * time.Millisecond):
+	}
+	p.Quit()
+	awaitQuitLifecycle(t, second, "second Run")
+	awaitQuitLifecycle(t, waited, "Wait during the second Run")
 }
