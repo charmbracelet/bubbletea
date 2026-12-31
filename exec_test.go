@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -669,5 +670,117 @@ func TestExecNilCommandNilCallback(t *testing.T) {
 	)
 	if _, err := p.Run(); err != nil {
 		t.Fatalf("unexpected program error: %v", err)
+	}
+}
+
+// firstReadCommand is an ExecCommand that reports its first read of stdin.
+type firstReadCommand struct {
+	stdin   io.Reader
+	started chan struct{}
+	got     chan string
+}
+
+func (c *firstReadCommand) SetStdin(r io.Reader) { c.stdin = r }
+func (*firstReadCommand) SetStdout(io.Writer)    {}
+func (*firstReadCommand) SetStderr(io.Writer)    {}
+func (c *firstReadCommand) Run() error {
+	close(c.started)
+	buf := make([]byte, 16)
+	n, err := c.stdin.Read(buf)
+	c.got <- string(buf[:n])
+	return err
+}
+
+// An input that isn't a file, such as an SSH session, can't be interrupted.
+// The read the program leaves behind must not take the command's first key.
+func TestExecGetsFirstInput(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pw.Close() //nolint:errcheck
+	c := &firstReadCommand{started: make(chan struct{}), got: make(chan string, 1)}
+	m := newInputModel(Exec(c, func(err error) Msg { return execFinishedMsg{err} }))
+	p := NewProgram(m, WithInput(pr), WithOutput(io.Discard), WithoutSignalHandler())
+	done := make(chan error, 1)
+	go func() { _, err := p.Run(); done <- err }()
+
+	_, _ = io.WriteString(pw, "e")
+	m.expectKey(t, "e")
+	<-c.started
+	_, _ = io.WriteString(pw, "a")
+	select {
+	case got := <-c.got:
+		if got != "a" {
+			t.Errorf("command read %q, want %q", got, "a")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("command got no input")
+	}
+
+	m.expectKey(t, "finished")
+	_, _ = io.WriteString(pw, "b")
+	m.expectKey(t, "b")
+	p.Quit()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestExecProcessInput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX shell")
+	}
+	for _, tc := range []struct {
+		name, script, input, output string
+	}{
+		// Nothing is typed: the command's exit alone must resume the program.
+		{name: "no input", script: "exit 0"},
+		{name: "input", script: "read x; echo got $x", input: "abc\n", output: "got abc\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr, pw := io.Pipe()
+			defer pw.Close() //nolint:errcheck
+			var out bytes.Buffer
+			c := exec.Command("sh", "-c", tc.script)
+			c.Stdout = &out
+			m := newInputModel(ExecProcess(c, func(err error) Msg { return execFinishedMsg{err} }))
+			p := NewProgram(m, WithInput(pr), WithOutput(io.Discard), WithoutSignalHandler())
+			done := make(chan error, 1)
+			go func() { _, err := p.Run(); done <- err }()
+
+			_, _ = io.WriteString(pw, "e")
+			m.expectKey(t, "e")
+			if tc.input != "" {
+				// Let the program hand off its input first.
+				for deadline := time.Now().Add(5 * time.Second); !p.terminalLent.Load(); {
+					if time.Now().After(deadline) {
+						t.Fatal("program did not hand off the terminal")
+					}
+					time.Sleep(time.Millisecond)
+				}
+				_, _ = io.WriteString(pw, tc.input)
+			}
+			m.expectKey(t, "finished")
+			if out.String() != tc.output {
+				t.Errorf("command printed %q, want %q", out.String(), tc.output)
+			}
+
+			_, _ = io.WriteString(pw, "a")
+			m.expectKey(t, "a")
+			p.Quit()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestExecProcessReportsInputError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs cat")
+	}
+	want := errors.New("connection reset")
+	c := &osExecCommand{Cmd: exec.Command("cat")}
+	c.SetStdin((&sharedInput{r: iotest.ErrReader(want)}).newReader())
+	if err := c.Run(); !errors.Is(err, want) {
+		t.Errorf("got error %v, want %v", err, want)
 	}
 }

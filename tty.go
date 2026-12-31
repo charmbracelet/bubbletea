@@ -10,6 +10,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/term"
+	"github.com/muesli/cancelreader"
 )
 
 func (p *Program) suspend() {
@@ -57,6 +58,29 @@ func (p *Program) restoreInput() error {
 	return nil
 }
 
+// shareInput returns the input as a [sharedInput], or nil if there is no input
+// or if it is a file, whose reads can be interrupted.
+func (p *Program) shareInput() *sharedInput {
+	if p.input == nil {
+		return nil
+	}
+	if _, ok := p.input.(cancelreader.File); ok {
+		return nil
+	}
+	if p.sharedInput == nil {
+		p.sharedInput = &sharedInput{r: p.input}
+	}
+	return p.sharedInput
+}
+
+// newCancelReader returns a reader for the input that can be canceled.
+func (p *Program) newCancelReader() (cancelreader.CancelReader, error) {
+	if in := p.shareInput(); in != nil {
+		return in.newReader(), nil
+	}
+	return uv.NewCancelReader(p.input) //nolint:wrapcheck
+}
+
 // initInputReader (re)commences reading inputs.
 func (p *Program) initInputReader(cancel bool) error {
 	if cancel && p.cancelReader != nil {
@@ -83,7 +107,7 @@ func (p *Program) initInputReader(cancel bool) error {
 	// raw mode.
 
 	var err error
-	p.cancelReader, err = uv.NewCancelReader(p.input)
+	p.cancelReader, err = p.newCancelReader()
 	if err != nil {
 		return fmt.Errorf("bubbletea: could not create cancelable reader: %w", err)
 	}
@@ -200,7 +224,7 @@ func (p *Program) drainQueryReplies(ctx context.Context) []Msg {
 	p.da1Pending.Add(1)
 	defer p.da1Owed.Store(0)
 
-	cr, err := uv.NewCancelReader(p.input)
+	cr, err := p.newCancelReader()
 	if err != nil {
 		return nil
 	}
