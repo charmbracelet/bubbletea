@@ -597,6 +597,9 @@ type Program struct {
 
 	// where to read inputs from, this will usually be os.Stdin.
 	input io.Reader
+	// sharedInput wraps input if reads of it can't be interrupted. See
+	// [Program.shareInput].
+	sharedInput *sharedInput
 	// ttyInput is null if input is not a TTY.
 	ttyInput              term.File
 	previousTtyInputState *term.State
