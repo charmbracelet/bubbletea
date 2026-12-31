@@ -89,7 +89,7 @@ func TestCursedRendererColorProfileChange(t *testing.T) {
 			v := NewView("\x1b[38;2;107;80;255mhello\x1b[m")
 			v.AltScreen = alt
 			r.render(v)
-			if err := r.flush(false); err != nil {
+			if _, err := r.flush(false); err != nil {
 				t.Fatal(err)
 			}
 			if !strings.Contains(out.String(), "hello") || strings.Contains(out.String(), "38;2;") {
@@ -97,7 +97,7 @@ func TestCursedRendererColorProfileChange(t *testing.T) {
 			}
 			out.Reset()
 			r.render(v)
-			if err := r.flush(false); err != nil {
+			if _, err := r.flush(false); err != nil {
 				t.Fatal(err)
 			}
 			if out.Len() != 0 {
@@ -105,7 +105,7 @@ func TestCursedRendererColorProfileChange(t *testing.T) {
 			}
 			r.setColorProfile(colorprofile.TrueColor)
 			r.render(v)
-			if err := r.flush(false); err != nil {
+			if _, err := r.flush(false); err != nil {
 				t.Fatal(err)
 			}
 			if !strings.Contains(out.String(), "38;2;107;80;255") || !strings.Contains(out.String(), "hello") {
@@ -116,7 +116,7 @@ func TestCursedRendererColorProfileChange(t *testing.T) {
 			out.Reset()
 			r.setColorProfile(colorprofile.TrueColor)
 			r.render(v)
-			if err := r.flush(false); err != nil {
+			if _, err := r.flush(false); err != nil {
 				t.Fatal(err)
 			}
 			if out.Len() != 0 {
@@ -126,7 +126,7 @@ func TestCursedRendererColorProfileChange(t *testing.T) {
 			// Downgrades must also re-encode the existing cells, not just future text.
 			r.setColorProfile(colorprofile.ANSI256)
 			r.render(v)
-			if err := r.flush(false); err != nil {
+			if _, err := r.flush(false); err != nil {
 				t.Fatal(err)
 			}
 			if !strings.Contains(out.String(), "hello") || !strings.Contains(out.String(), "38;5;") || strings.Contains(out.String(), "38;2;") {
@@ -134,7 +134,7 @@ func TestCursedRendererColorProfileChange(t *testing.T) {
 			}
 			out.Reset()
 			r.render(v)
-			if err := r.flush(false); err != nil {
+			if _, err := r.flush(false); err != nil {
 				t.Fatal(err)
 			}
 			if out.Len() != 0 {

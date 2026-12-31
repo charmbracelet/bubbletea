@@ -909,11 +909,12 @@ func (s *cursedRenderer) setColorProfile(p colorprofile.Profile) {
 	}
 	s.profile = p
 	s.scr.SetColorProfile(p)
-	// The cells retain their original colors, but the terminal contains the
-	// colors downsampled with the previous profile. Redraw even if the view
-	// is unchanged so those cells are encoded with the new profile.
-	s.scr.Erase()
-	s.pendingErase = true
+	// What is on screen was downsampled with the previous profile, so draw it
+	// again even if the view is unchanged.
+	if s.lastView != nil {
+		s.scr.Erase()
+		s.pendingErase = true
+	}
 }
 
 // resize implements renderer.
