@@ -391,10 +391,11 @@ func (s *cursedRenderer) eraseImage(e *screenImage) {
 			s.scr.MoveTo(x, y)
 			switch st := uv.ConvertStyle(uv.Style{Bg: bg}, s.profile); {
 			case link.URL != "":
-				// Erasing would drop the link, so linked cells are written as blanks.
+				// Erasing would drop the link, so write blanks. They move the
+				// cursor, except past the right edge: go to a known column.
 				_, _ = s.scr.WriteString(st.String() + ansi.SetHyperlink(link.URL, link.Params) +
-					strings.Repeat(" ", n) + ansi.ResetHyperlink() + ansi.ResetStyle)
-				s.scr.SetPosition(x+n, y)
+					strings.Repeat(" ", n) + ansi.ResetHyperlink() + ansi.ResetStyle + "\r")
+				s.scr.SetPosition(0, y)
 			case bg != nil:
 				_, _ = s.scr.WriteString(st.String() + ansi.EraseCharacter(n) + ansi.ResetStyle)
 			default:

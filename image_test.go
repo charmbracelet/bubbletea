@@ -1270,6 +1270,33 @@ func TestImagesKeepLink(t *testing.T) {
 	}
 }
 
+// Erasing a linked image that touches the right edge leaves the text beside it.
+func TestImagesKeepTextBesideLink(t *testing.T) {
+	t.Parallel()
+	for _, alt := range []bool{false, true} {
+		const w, h = 10, 8
+		em := newTestEmulator(w, h)
+		r := newCursedRenderer(em, []string{"TERM=xterm-256color"}, w, h)
+		r.setImageCaps(imageCaps{protocol: ImageProtocolITerm2, cellW: 2, cellH: 4})
+		r.start()
+		row := "abcdef" + ansi.SetHyperlink("https://example.com") + "    " + ansi.ResetHyperlink() + "\n"
+		for i, y := range []int{0, 1, 0, 2} {
+			v := NewView(strings.Repeat(row, 4) + "end")
+			v.AltScreen = alt
+			v.Images = []Image{{Image: testPicture(8, 8), X: 6, Y: y, Width: 4, Height: 2}}
+			r.render(v)
+			if _, err := r.flush(false); err != nil {
+				t.Fatal(err)
+			}
+			for y, want := range []string{"abcdef", "abcdef", "abcdef", "abcdef", "end"} {
+				if got := strings.TrimRight(emulatorRow(em, y), " "); got != want {
+					t.Errorf("alt screen %v, frame %d, row %d: got %q, want %q", alt, i, y, got, want)
+				}
+			}
+		}
+	}
+}
+
 // A Key recognizes a picture instead of its value.
 func TestImagesKey(t *testing.T) {
 	t.Parallel()
