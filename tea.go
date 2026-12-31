@@ -1799,8 +1799,10 @@ func (p *Program) Printf(template string, args ...any) {
 // startRenderer starts the renderer.
 func (p *Program) startRenderer() {
 	framerate := time.Second / time.Duration(p.fps)
-	// Stop ticking after about half a second of frames with nothing to draw.
-	idleFrames := max(p.fps/2, 1)
+	// Stop ticking after this many frames in a row with nothing to draw. After
+	// only one, a view that changes every other frame would stop and restart
+	// the ticker for every change.
+	const idleFrames = 2
 
 	// Each run of the renderer gets its own ticker, so a goroutine that is
 	// still exiting can't stop the ticker of the next one.
