@@ -321,6 +321,67 @@ func TestCursedRenderer_viewColorChanges(t *testing.T) {
 			if want := "\x1b]" + tt.reset + "\a"; !strings.Contains(out.String(), want) {
 				t.Fatalf("missing color reset %q in %q", want, out.String())
 			}
+
+			// A model can reuse a color pointer across frames.
+			c := red
+			render(&c)
+			out.Reset()
+			c = blue
+			render(&c)
+			if want := "\x1b]" + tt.code + ";#0000ff\a"; !strings.Contains(out.String(), want) {
+				t.Fatalf("reused color pointer: missing %q in %q", want, out.String())
+			}
+		})
+	}
+}
+
+// A model can keep one progress bar or program status and change it in place.
+func TestCursedRenderer_reusedPointers(t *testing.T) {
+	t.Parallel()
+
+	pb := NewProgressBar(ProgressBarDefault, 10)
+	ps := &ProgramStatus{State: ProgramStateWorking, App: "tea"}
+	for _, tt := range []struct {
+		name   string
+		set    func(*View)
+		change func()
+		want   string
+	}{
+		{
+			"progress bar",
+			func(v *View) { v.ProgressBar = pb },
+			func() { pb.Value = 20 },
+			ansi.SetProgressBar(20),
+		},
+		{
+			"program status",
+			func(v *View) { v.ProgramStatus = ps },
+			func() { ps.State = ProgramStateDone },
+			ansi.SetProgramStatus(ProgramStatus{State: ProgramStateDone, App: "tea"}),
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var out bytes.Buffer
+			r := newCursedRenderer(&out, []string{"TERM=xterm-256color"}, 80, 24)
+			render := func() {
+				t.Helper()
+				view := NewView("hello")
+				tt.set(&view)
+				r.render(view)
+				if _, err := r.flush(false); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			render()
+			out.Reset()
+			tt.change()
+			render()
+			if !strings.Contains(out.String(), tt.want) {
+				t.Fatalf("missing %q in %q", tt.want, out.String())
+			}
 		})
 	}
 }
