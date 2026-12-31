@@ -37,35 +37,6 @@ func TestSequence(t *testing.T) {
 	testMultipleCommands[sequenceMsg](t, Sequence)
 }
 
-func testMultipleCommands[T ~[]Cmd](t *testing.T, createFn func(cmd ...Cmd) Cmd) {
-	t.Run("nil cmd", func(t *testing.T) {
-		t.Parallel()
-		if b := createFn(nil); b != nil {
-			t.Fatalf("expected nil, got %+v", b)
-		}
-	})
-	t.Run("empty cmd", func(t *testing.T) {
-		t.Parallel()
-		if b := createFn(); b != nil {
-			t.Fatalf("expected nil, got %+v", b)
-		}
-	})
-	t.Run("single cmd", func(t *testing.T) {
-		t.Parallel()
-		b := createFn(Quit)()
-		if _, ok := b.(QuitMsg); !ok {
-			t.Fatalf("expected a QuitMsg, got %T", b)
-		}
-	})
-	t.Run("mixed nil cmds", func(t *testing.T) {
-		t.Parallel()
-		b := createFn(nil, Quit, nil, Quit, nil, nil)()
-		if l := len(b.(T)); l != 2 {
-			t.Fatalf("expected a []Cmd with len 2, got %d", l)
-		}
-	})
-}
-
 func TestSequenceKeepsCommands(t *testing.T) {
 	first := func() Msg { return 1 }
 	second := func() Msg { return 2 }
@@ -95,4 +66,33 @@ func BenchmarkBatch(b *testing.B) {
 			}
 		})
 	}
+}
+
+func testMultipleCommands[T ~[]Cmd](t *testing.T, createFn func(cmd ...Cmd) Cmd) {
+	t.Run("nil cmd", func(t *testing.T) {
+		t.Parallel()
+		if b := createFn(nil); b != nil {
+			t.Fatalf("expected nil, got %+v", b)
+		}
+	})
+	t.Run("empty cmd", func(t *testing.T) {
+		t.Parallel()
+		if b := createFn(); b != nil {
+			t.Fatalf("expected nil, got %+v", b)
+		}
+	})
+	t.Run("single cmd", func(t *testing.T) {
+		t.Parallel()
+		b := createFn(Quit)()
+		if _, ok := b.(QuitMsg); !ok {
+			t.Fatalf("expected a QuitMsg, got %T", b)
+		}
+	})
+	t.Run("mixed nil cmds", func(t *testing.T) {
+		t.Parallel()
+		b := createFn(nil, Quit, nil, Quit, nil, nil)()
+		if l := len(b.(T)); l != 2 {
+			t.Fatalf("expected a []Cmd with len 2, got %d", l)
+		}
+	})
 }
