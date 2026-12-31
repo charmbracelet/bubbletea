@@ -908,9 +908,19 @@ func reset(s *cursedRenderer) {
 // setColorProfile implements renderer.
 func (s *cursedRenderer) setColorProfile(p colorprofile.Profile) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.profile == p {
+		return
+	}
 	s.profile = p
 	s.scr.SetColorProfile(p)
-	s.mu.Unlock()
+	// What is on screen was downsampled with the previous profile, so draw it
+	// again even if the view is unchanged.
+	if s.lastView != nil {
+		s.scr.Erase()
+		s.pendingErase = true
+	}
 }
 
 // resize implements renderer.
