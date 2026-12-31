@@ -363,12 +363,12 @@ func (s *cursedRenderer) flush(closing bool) (bool, error) {
 }
 
 // changed implements renderer. It is what makes flushLocked draw: a first
-// frame, an erase, or a view other than the one drawn last.
+// frame, an erase, images to draw again, or a view other than the last one.
 func (s *cursedRenderer) changed() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.starting || s.pendingErase || s.keysOwed || !viewEquals(s.lastView, &s.view)
+	return s.starting || s.pendingErase || s.imgDirty || s.keysOwed || !viewEquals(s.lastView, &s.view)
 }
 
 // flushLocked is [cursedRenderer.flush] for callers that hold s.mu.

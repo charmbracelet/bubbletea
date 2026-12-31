@@ -457,3 +457,22 @@ func TestRendererFlushesQueuedOutputWhileParked(t *testing.T) {
 	h.p.execute("\x1b]2;queued\x07")
 	h.waitOutput(mark, 2*time.Second, "\x1b]2;queued\x07")
 }
+
+// Images are drawn again when their caps change, which can happen long after
+// the renderer parked, e.g. when the font size changes.
+func TestRendererRedrawsImagesWhileParked(t *testing.T) {
+	t.Parallel()
+
+	h := newParkHarness(t, 60)
+	h.r.setImageCaps(imageCaps{protocol: ImageProtocolSixel, cellW: 2, cellH: 4})
+	h.setView(func(v *View) {
+		v.Images = []Image{{Image: testPicture(4, 8), Width: 2, Height: 2}}
+	})
+	h.waitOutput(0, 5*time.Second, sixelSeq)
+	h.waitParked()
+
+	mark := h.out.Len()
+	h.r.setImageCaps(imageCaps{protocol: ImageProtocolSixel, cellW: 4, cellH: 8})
+	h.p.wakeRenderer()
+	h.waitOutput(mark, 2*time.Second, sixelSeq)
+}
