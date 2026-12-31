@@ -328,6 +328,18 @@ func TestProgramNotify(t *testing.T) {
 	}
 }
 
+func TestProgramNotifyKittyChecksFocus(t *testing.T) {
+	t.Parallel()
+	out := runNotifyProgram(t, []string{"TERM=xterm-kitty"},
+		func() Msg { return reportFocusMsg(true) },
+		func() Msg { return FocusMsg{} },
+		SendNotification(Notification{Title: "Done", OnlyWhenUnfocused: true}),
+	)
+	if !strings.Contains(out, ":o=unfocused;RG9uZQ==\a") {
+		t.Errorf("want Kitty to check focus when the notification arrives; output %q", out)
+	}
+}
+
 func TestProgramNotifyHeldUntilReply(t *testing.T) {
 	t.Parallel()
 	version := func() Msg { return TerminalVersionMsg{Name: "WezTerm 20240203"} }

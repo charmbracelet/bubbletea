@@ -600,7 +600,8 @@ func (p *Program) notify(n Notification) {
 		p.startNotifyQuery(false)
 		return
 	}
-	if n.OnlyWhenUnfocused && p.focusKnown && p.focused {
+	// OSC 99 checks focus on delivery, when our last report may be stale.
+	if n.OnlyWhenUnfocused && p.notifyProto != notifyOSC99 && p.focusKnown && p.focused {
 		return
 	}
 	p.notifyCount++
