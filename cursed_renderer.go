@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"image/color"
 	"io"
+	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/charmbracelet/colorprofile"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -23,6 +26,7 @@ type cursedRenderer struct {
 	lastView      *View
 	env           []string
 	term          string // the terminal type $TERM
+	resumeToken   string // the Program Resume Protocol token, see [View.ProgramResume]
 	width, height int
 	mu            sync.Mutex
 	profile       colorprofile.Profile
@@ -31,8 +35,28 @@ type cursedRenderer struct {
 	hardTabs      bool // whether to use hard tabs to optimize cursor movements
 	backspace     bool // whether to use backspace to optimize cursor movements
 	mapnl         bool
-	syncdUpdates  bool // whether to use synchronized output mode for updates
-	starting      bool // indicates whether the renderer is starting after being stopped
+	syncdUpdates  bool   // whether to use synchronized output mode for updates
+	starting      bool   // indicates whether the renderer is starting after being stopped
+	pendingErase  bool   // an scr.Erase() is pending and hasn't been drained by flush yet
+	viewStale     bool   // a resize occurred and we are waiting for render() to supply the new View
+	noInput       bool   // whether input is disabled, in which case keyboard enhancement queries are pointless
+	holdKeys      bool   // modifyOtherKeys is left off, see [cursedRenderer.holdModifyOtherKeys]
+	keysOwed      bool   // modifyOtherKeys is turned back on with the next frame
+	onQuery       func() // called when a terminal query is written, see [Program.noteQuery]
+
+	// rows are the last alt screen frame's lines, and checked reports that
+	// each one is independent ([uv.IndependentLine]): drawn on its own then,
+	// a row comes out as it does in the whole frame, so only the rows that
+	// changed are drawn again.
+	rows     []string
+	checked  bool
+	failed   int            // the row that failed the check, -1 for none
+	imgCaps  imageCaps      // how images are drawn
+	images   []*screenImage // the images of the last frame
+	imgDirty bool           // images must be drawn again, e.g. their caps changed
+	kittyHi  uint8          // the high byte of the last Kitty image ID, see [cursedRenderer.nextKittyID]
+	kittyLo  uint8          // the low byte of the last Kitty image ID
+	spareRow bool           // the frame has a blank row below the view, see [cursedRenderer.sixelSpareRow]
 }
 
 var _ renderer = &cursedRenderer{}
@@ -42,8 +66,12 @@ func newCursedRenderer(w io.Writer, env []string, width, height int) (s *cursedR
 	s.w = w
 	s.env = env
 	s.term = uv.Environ(env).Getenv("TERM")
+	s.resumeToken = uv.Environ(env).Getenv(ansi.ProgramResumeTokenEnv)
 	s.width, s.height = width, height // This needs to happen before [cursedRenderer.reset].
 	s.cellbuf = uv.NewScreenBuffer(s.width, s.height)
+	s.failed = -1
+	s.imgCaps = imageCaps{cellW: defaultCellWidth, cellH: defaultCellHeight}
+	s.kittyHi = kittyImageBase()
 	reset(s)
 	return
 }
@@ -55,13 +83,51 @@ func (s *cursedRenderer) setLogger(logger uv.Logger) {
 	s.mu.Unlock()
 }
 
+// setNoInput disables keyboard enhancement requests. When the program runs
+// without input, the terminal's response to a keyboard enhancement query
+// would arrive after the program has exited and leak into the shell.
+func (s *cursedRenderer) setNoInput(noInput bool) {
+	s.noInput = noInput
+}
+
+// holdModifyOtherKeys implements renderer. The image check turns
+// modifyOtherKeys off inside tmux, which otherwise sends the answers of the
+// terminal it runs in as key presses, and the renderer leaves it off until
+// the check is done. The next frame turns it back on.
+func (s *cursedRenderer) holdModifyOtherKeys(hold bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.keysOwed = s.keysOwed || !hold && s.holdKeys
+	s.holdKeys = hold
+}
+
+// resetKeyboardEnhancements writes the sequences that reset keyboard
+// enhancement protocols when switching between the main and alt screens.
+// modifyOtherKeys has no stack, so it is reset in place; the Kitty keyboard
+// stack is popped, but only if we previously pushed an entry (i.e. this is
+// not the first render). With input disabled the keyboard protocol is never
+// touched.
+func (s *cursedRenderer) resetKeyboardEnhancements(buf *bytes.Buffer) {
+	if s.noInput {
+		return
+	}
+	_, _ = buf.WriteString(ansi.ResetModifyOtherKeys)
+	if s.lastView != nil {
+		_, _ = buf.WriteString(ansi.PopKittyKeyboard(1))
+	}
+}
+
 // setOptimizations sets the cursor movement optimizations.
 func (s *cursedRenderer) setOptimizations(hardTabs, backspace, mapnl bool) {
 	s.mu.Lock()
 	s.hardTabs = hardTabs
 	s.backspace = backspace
 	s.mapnl = mapnl
-	s.scr.SetTabStops(s.width)
+	if s.hardTabs {
+		s.scr.SetTabStops(s.width)
+	} else {
+		s.scr.SetTabStops(-1)
+	}
 	s.scr.SetBackspace(s.backspace)
 	s.scr.SetMapNewline(s.mapnl)
 	s.mu.Unlock()
@@ -75,6 +141,11 @@ func (s *cursedRenderer) start() {
 	// Mark that we're starting. This is used to restore some state when
 	// starting the renderer again after it was stopped.
 	s.starting = true
+
+	// close disables Unicode mode; restore it for negotiated grapheme widths.
+	if s.cellbuf.Method == ansi.GraphemeWidth {
+		_, _ = s.scr.WriteString(ansi.SetModeUnicodeCore)
+	}
 
 	if s.lastView == nil {
 		return
@@ -127,15 +198,25 @@ func (s *cursedRenderer) start() {
 	if s.lastView.ProgressBar != nil {
 		setProgressBar(s, s.lastView.ProgressBar)
 	}
-	// Enable modifyOtherKeys and Kitty keyboard protocol.
-	// Both can coexist; terminals ignore what they don't support.
-	_, _ = s.scr.WriteString(ansi.SetModifyOtherKeys2)
-
-	kittyFlags := ansi.KittyDisambiguateEscapeCodes
-	if s.lastView.KeyboardEnhancements.ReportEventTypes {
-		kittyFlags |= ansi.KittyReportEventTypes
+	if s.lastView.ProgramStatus != nil {
+		setProgramStatus(s, nil, s.lastView.ProgramStatus)
 	}
-	_, _ = s.scr.WriteString(ansi.KittyKeyboard(kittyFlags, 1))
+	if s.lastView.ProgramResume != nil {
+		// Another program may have replaced the record while we were away.
+		setProgramResume(s, s.lastView.ProgramResume)
+	}
+	if !s.noInput {
+		// Enable modifyOtherKeys and Kitty keyboard protocol.
+		// Both can coexist; terminals ignore what they don't support.
+		if !s.holdKeys {
+			_, _ = s.scr.WriteString(ansi.SetModifyOtherKeys2)
+		}
+
+		kittyFlags := keyboardEnhancementsFlags(s.lastView.KeyboardEnhancements)
+		// The entry was popped when the renderer was stopped, so push a fresh
+		// one for the screen we're about to restore.
+		_, _ = s.scr.WriteString(ansi.PushKittyKeyboard(kittyFlags))
+	}
 }
 
 // close implements renderer.
@@ -152,10 +233,18 @@ func (s *cursedRenderer) close() (err error) {
 		// two registries for the main and alt screens. We disable keyboard
 		// enhancements whenever we enter/exit alt screen mode in
 		// [cursedRenderer.flush].
-		// Here, we reset the keyboard protocol of the last screen used
-		// assuming the other screen is already reset when we switched screens.
-		_, _ = s.buf.WriteString(ansi.ResetModifyOtherKeys)
-		_, _ = s.buf.WriteString(ansi.KittyKeyboard(0, 1))
+		// Here, we pop the keyboard protocol of the last screen used
+		// assuming the other screen is already popped when we switched
+		// screens. With input disabled we never pushed an entry, so there is
+		// nothing to pop.
+		if !s.noInput {
+			_, _ = s.buf.WriteString(ansi.ResetModifyOtherKeys)
+			_, _ = s.buf.WriteString(ansi.PopKittyKeyboard(1))
+		}
+		s.keysOwed = false
+
+		// Remove images, so none is left behind on the screen.
+		s.clearImages()
 
 		// Go to the bottom of the screen.
 		// We need to go to the bottom of the screen regardless of whether
@@ -211,6 +300,11 @@ func (s *cursedRenderer) close() (err error) {
 		if lv.ProgressBar != nil && lv.ProgressBar.State != ProgressBarNone {
 			_, _ = s.scr.WriteString(ansi.ResetProgressBar)
 		}
+		// Unlike the progress bar, the program status is left in place: done
+		// and error reports should outlive the program, and terminals drop
+		// working and blocked records when the process exits. So is the
+		// resume command: a closing terminal needs it, and terminals drop it
+		// when the process exits.
 	}
 
 	if s.cellbuf.Method == ansi.GraphemeWidth {
@@ -244,6 +338,14 @@ func (s *cursedRenderer) close() (err error) {
 	return nil
 }
 
+// query writes a terminal query and reports it to onQuery.
+func (s *cursedRenderer) query(seq string) {
+	_, _ = s.scr.WriteString(seq)
+	if s.onQuery != nil {
+		s.onQuery()
+	}
+}
+
 // writeString implements renderer.
 func (s *cursedRenderer) writeString(str string) (int, error) {
 	s.mu.Lock()
@@ -253,9 +355,27 @@ func (s *cursedRenderer) writeString(str string) (int, error) {
 }
 
 // flush implements renderer.
-func (s *cursedRenderer) flush(closing bool) error {
+func (s *cursedRenderer) flush(closing bool) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	return s.flushLocked(closing)
+}
+
+// changed implements renderer. It is what makes flushLocked draw: a first
+// frame, an erase, or a view other than the one drawn last.
+func (s *cursedRenderer) changed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.starting || s.pendingErase || s.keysOwed || !viewEquals(s.lastView, &s.view)
+}
+
+// flushLocked is [cursedRenderer.flush] for callers that hold s.mu.
+func (s *cursedRenderer) flushLocked(closing bool) (bool, error) {
+	if !closing && s.viewStale {
+		return false, nil
+	}
 
 	view := s.view
 	frameArea := uv.Rect(0, 0, s.width, s.height)
@@ -277,16 +397,39 @@ func (s *cursedRenderer) flush(closing bool) error {
 			frameArea.Max.Y = frameHeight
 		}
 	}
-
-	if !s.starting && !closing && s.lastView != nil && viewEquals(s.lastView, &view) && frameArea == s.cellbuf.Bounds() {
-		// No changes, nothing to do.
-		return nil
+	s.spareRow = !view.AltScreen && s.sixelSpareRow(view.Images, frameArea.Dy())
+	if s.spareRow {
+		frameArea.Max.Y++
 	}
+
+	// An empty screen buffer has zero width as well as zero height.
+	if frameArea.Dy() == 0 {
+		frameArea.Max.X = 0
+	}
+
+	// Restore tab stops if we have tab optimizations enabled.
+	if s.starting && s.hardTabs {
+		_, _ = s.scr.WriteString(ansi.SetTabEvery8Columns)
+	}
+
+	// Oversized inline frames retain only the rows that fit on the screen.
+	held := frameArea
+	held.Max.Y = min(held.Max.Y, s.height)
+	if !s.starting && !closing && !s.pendingErase && !s.imgDirty && !s.keysOwed && s.lastView != nil && viewEquals(s.lastView, &view) && held == s.cellbuf.Bounds() {
+		// No changes, nothing to do.
+		return false, nil
+	}
+
+	// Whether the text renderer clears the screen, taking images drawn over
+	// the text with it.
+	erased := s.starting || s.pendingErase || frameArea != s.cellbuf.Bounds()
 
 	// We're no longer starting.
 	s.starting = false
+	s.pendingErase = false
 
-	if frameArea != s.cellbuf.Bounds() {
+	resized := frameArea != s.cellbuf.Bounds()
+	if resized {
 		s.scr.Erase() // Force a full redraw to avoid artifacts.
 
 		// We need to reset the touched lines buffer to match the new height.
@@ -299,19 +442,74 @@ func (s *cursedRenderer) flush(closing bool) error {
 		s.cellbuf.Resize(frameArea.Dx(), frameArea.Dy())
 	}
 
-	// Clear our screen buffer before copying the new frame into it to ensure
-	// we erase any old content.
-	s.cellbuf.Clear()
-	content.Draw(s.cellbuf, s.cellbuf.Bounds())
+	// Rows the last frame's images covered hold image cells, not text, so
+	// they are drawn again even when their text didn't change.
+	imageCellRows := s.imageCellRows()
+
+	// A frame of independent rows over one of the same shape draws only the
+	// rows that changed: the others are in the buffer already, untouched, so
+	// the renderer does not diff them either. A frame more than nine in ten
+	// of whose rows changed, such as a scroll, is drawn whole, unchecked:
+	// checking a row costs up to a tenth of drawing and diffing one, so the
+	// few rows kept would not pay for checking the others.
+	var rows []string
+	var checked bool
+	failed := -1
+	if view.AltScreen && !closing {
+		rows = strings.Split(view.Content, "\n")
+		switch f := s.failed; {
+		case changedRows(rows, s.rows)*10 > len(rows)*9:
+		case f >= 0 && rows[f] == s.rows[f]: // it fails again
+			failed = f
+		default:
+			checked = true
+			for y, row := range rows {
+				if (!s.checked || row != s.rows[y]) && !uv.IndependentLine(s.cellbuf.Method, row, y == len(rows)-1) {
+					checked, failed = false, y
+					break
+				}
+			}
+		}
+	}
+
+	// The rows kept must have been drawn from checked rows too: a frame drawn
+	// whole and unchecked may have carried something from one row into the
+	// next, which drawing a row apart would not undo.
+	//
+	// Either way, every line drawn is touched whole first, so the renderer
+	// diffs it whole: it is drawn into the cells alone, since comparing each
+	// cell with the one it replaces, as the screen buffer does, would decide
+	// nothing.
+	cells := &untrackedCells{s.cellbuf.Buffer, s.cellbuf.Method}
+	if checked && s.checked && !resized && len(rows) == len(s.rows) && len(rows) <= s.cellbuf.Height() {
+		w := s.cellbuf.Width()
+		for y, row := range rows {
+			if row != s.rows[y] || imageCellRows[y] {
+				s.cellbuf.TouchLine(0, y, w)
+				uv.NewStyledString(row).Draw(cells, uv.Rect(0, y, w, 1))
+			}
+		}
+	} else {
+		// Clear our screen buffer before copying the new frame into it to
+		// ensure we erase any old content.
+		s.cellbuf.Clear()
+		content.Draw(cells, s.cellbuf.Bounds())
+	}
+
+	s.rows, s.checked, s.failed = rows, checked, failed
 
 	// If the frame height is greater than the screen height, we drop the
 	// lines from the top of the buffer.
+	var top int
 	if frameHeight := frameArea.Dy(); frameHeight > s.height {
-		s.cellbuf.Lines = s.cellbuf.Lines[frameHeight-s.height:]
+		top = frameHeight - s.height
+		s.cellbuf.Lines = s.cellbuf.Lines[top:]
 	}
+	goneImages := s.layoutImages(view.Images, top)
 
 	// Alt screen mode.
 	shouldUpdateAltScreen := (s.lastView == nil && view.AltScreen) || (s.lastView != nil && s.lastView.AltScreen != view.AltScreen)
+	deletes := s.drawImageCells(goneImages, shouldUpdateAltScreen)
 	if shouldUpdateAltScreen {
 		// We want to enter/exit altscreen mode but defer writing the actual
 		// sequences until we flush the rest of the updates. This is because we
@@ -369,24 +567,45 @@ func (s *cursedRenderer) flush(closing bool) error {
 		}
 	}
 
-	// kitty keyboard protocol
-	if s.lastView == nil || view.KeyboardEnhancements != s.lastView.KeyboardEnhancements ||
-		view.AltScreen != s.lastView.AltScreen {
+	if s.keysOwed {
+		s.keysOwed = false
+		if !s.noInput && !s.holdKeys {
+			_, _ = s.scr.WriteString(ansi.SetModifyOtherKeys2)
+		}
+	}
+
+	// kitty keyboard protocol. Skipped entirely when input is disabled: the
+	// enhancements only affect keyboard input, and querying the terminal
+	// would leave its response unconsumed, leaking into the shell after
+	// the program exits.
+	if !s.noInput && (s.lastView == nil || view.KeyboardEnhancements != s.lastView.KeyboardEnhancements ||
+		view.AltScreen != s.lastView.AltScreen) {
 		// NOTE: We need to reset the keyboard protocol when switching
 		// between main and alt screen. This is because the specs specify
 		// two different states for the main and alt screen.
 
 		// Enable modifyOtherKeys and Kitty keyboard protocol.
-		_, _ = s.scr.WriteString(ansi.SetModifyOtherKeys2)
-
-		kittyFlags := ansi.KittyDisambiguateEscapeCodes // always enable basic key disambiguation
-		if view.KeyboardEnhancements.ReportEventTypes {
-			kittyFlags |= ansi.KittyReportEventTypes
+		if !s.holdKeys {
+			_, _ = s.scr.WriteString(ansi.SetModifyOtherKeys2)
 		}
-		_, _ = s.scr.WriteString(ansi.KittyKeyboard(kittyFlags, 1))
+
+		kittyFlags := keyboardEnhancementsFlags(view.KeyboardEnhancements)
+		if s.lastView == nil || view.AltScreen != s.lastView.AltScreen {
+			// First render or screen switch: the previous screen's entry
+			// (if any) is popped below, so push a fresh one for this
+			// screen.
+			_, _ = s.scr.WriteString(ansi.PushKittyKeyboard(kittyFlags))
+		} else {
+			// Only the flags changed while the same screen stays active.
+			// Update the topmost stack entry in place instead of popping
+			// and re-pushing, so a keyboard change doesn't churn the
+			// stack. Note that this overwrites whatever entry is currently
+			// on top, which is normally ours.
+			_, _ = s.scr.WriteString(ansi.KittyKeyboard(kittyFlags, 1))
+		}
 		if !closing {
 			// Request keyboard enhancements when they change
-			_, _ = s.scr.WriteString(ansi.RequestKittyKeyboard)
+			s.query(ansi.RequestKittyKeyboard)
 		}
 	}
 
@@ -415,7 +634,7 @@ func (s *cursedRenderer) flush(closing bool) error {
 		{newColor: view.ForegroundColor, oldColor: lfg, reset: ansi.ResetForegroundColor, setter: ansi.SetForegroundColor},
 		{newColor: view.BackgroundColor, oldColor: lbg, reset: ansi.ResetBackgroundColor, setter: ansi.SetBackgroundColor},
 	} {
-		if c.newColor != c.oldColor {
+		if !colorEqual(c.newColor, c.oldColor) {
 			if c.newColor == nil {
 				// Reset the color if it was set to nil.
 				_, _ = s.scr.WriteString(c.reset)
@@ -454,8 +673,39 @@ func (s *cursedRenderer) flush(closing bool) error {
 		setProgressBar(s, view.ProgressBar)
 	}
 
+	// Report the program status if it's changed.
+	var lps *ProgramStatus
+	if s.lastView != nil {
+		lps = s.lastView.ProgramStatus
+	}
+	if !programStatusEquals(lps, view.ProgramStatus) {
+		setProgramStatus(s, lps, view.ProgramStatus)
+	}
+
+	// Report how to resume the program if it's changed.
+	var lpr *ProgramResume
+	if s.lastView != nil {
+		lpr = s.lastView.ProgramResume
+	}
+	if !programResumeEquals(lpr, view.ProgramResume) {
+		setProgramResume(s, view.ProgramResume)
+	}
+
 	// Render and queue changes to the screen buffer.
 	s.scr.Render(s.cellbuf.RenderBuffer)
+	if !shouldUpdateAltScreen {
+		// Kitty images that are gone are deleted once nothing on screen shows
+		// them. A terminal may show a frame before it's done, as some do when
+		// resized during a synchronized update, and deleting them first would
+		// leave holes until the rest of the frame arrives.
+		_, _ = s.scr.WriteString(deletes)
+	}
+	// tmux loses Sixel images that arrive during a synchronized update, so
+	// there they're drawn right after it.
+	imagesAfterSync := s.imgCaps.tmux && s.syncdUpdates
+	if !imagesAfterSync {
+		s.drawImagesOver(goneImages, erased || shouldUpdateAltScreen)
+	}
 
 	if cur := view.Cursor; cur != nil {
 		// MoveTo must come after [uv.TerminalRenderer.Render] because the
@@ -475,7 +725,20 @@ func (s *cursedRenderer) flush(closing bool) error {
 	}
 
 	if err := s.scr.Flush(); err != nil {
-		return fmt.Errorf("bubbletea: error flushing screen writer: %w", err)
+		return true, fmt.Errorf("bubbletea: error flushing screen writer: %w", err)
+	}
+
+	var afterSync []byte
+	if imagesAfterSync {
+		n := s.buf.Len()
+		x, y := s.scr.Position()
+		s.drawImagesOver(goneImages, erased || shouldUpdateAltScreen)
+		s.scr.MoveTo(x, y)
+		if err := s.scr.Flush(); err != nil {
+			return true, fmt.Errorf("bubbletea: error flushing screen writer: %w", err)
+		}
+		afterSync = bytes.Clone(s.buf.Bytes()[n:])
+		s.buf.Truncate(n)
 	}
 
 	// Check if we have any render updates to flush.
@@ -508,11 +771,12 @@ func (s *cursedRenderer) flush(closing bool) error {
 
 	var buf bytes.Buffer
 	if shouldUpdateAltScreen {
-		// We always disable keyboard enhancements when switching screens
+		// Images of the screen we're leaving are deleted while it's active.
+		buf.WriteString(deletes)
+		// We always reset keyboard enhancements when switching screens
 		// because the terminal is expected to have two different keyboard
 		// registries for main and alt screens.
-		_, _ = buf.WriteString(ansi.ResetModifyOtherKeys)
-		_, _ = buf.WriteString(ansi.KittyKeyboard(0, 1))
+		s.resetKeyboardEnhancements(&buf)
 		if view.AltScreen {
 			// Entering alt screen mode.
 			buf.WriteString(ansi.SetModeAltScreenSaveCursor)
@@ -553,6 +817,7 @@ func (s *cursedRenderer) flush(closing bool) error {
 	} else if (shouldUpdateCursorVis && showCursor) || (hasUpdates && showCursor && didShowCursor) {
 		_, _ = buf.WriteString(ansi.SetModeTextCursorEnable)
 	}
+	buf.Write(afterSync)
 
 	// Reset internal screen renderer buffer.
 	s.buf.Reset()
@@ -563,13 +828,14 @@ func (s *cursedRenderer) flush(closing bool) error {
 			s.logger.Printf("output: %q", buf.String())
 		}
 		if _, err := io.Copy(s.w, &buf); err != nil {
-			return fmt.Errorf("bubbletea: error flushing update to the writer: %w", err)
+			return true, fmt.Errorf("bubbletea: error flushing update to the writer: %w", err)
 		}
 	}
 
 	s.lastView = &view
+	s.imgDirty = false
 
-	return nil
+	return true, nil
 }
 
 // render implements renderer.
@@ -577,7 +843,24 @@ func (s *cursedRenderer) render(v View) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if v.Cursor != nil {
+		c := *v.Cursor
+		v.Cursor = &c
+	}
+	// Keep our own copy of the arguments, so a model that reuses its slice
+	// can't change what we last reported.
+	if pr := v.ProgramResume; pr != nil {
+		v.ProgramResume = &ProgramResume{Args: slices.Clone(pr.Args), Dir: pr.Dir}
+	}
+	v.Images = slices.Clone(v.Images)
+	for i, im := range v.Images {
+		if im.Clip != nil {
+			c := *im.Clip
+			v.Images[i].Clip = &c
+		}
+	}
 	s.view = v
+	s.viewStale = false
 }
 
 // reset implements renderer.
@@ -593,7 +876,11 @@ func reset(s *cursedRenderer) {
 	scr.SetColorProfile(s.profile)
 	scr.SetRelativeCursor(true) // Always start in inline mode
 	scr.SetFullscreen(false)    // Always start in inline mode
-	scr.SetTabStops(s.width)
+	if s.hardTabs {
+		scr.SetTabStops(s.width)
+	} else {
+		scr.SetTabStops(-1)
+	}
 	scr.SetBackspace(s.backspace)
 	scr.SetMapNewline(s.mapnl)
 	scr.SetScrollOptim(runtime.GOOS != "windows") // disable scroll optimization on Windows due to bugs in some terminals
@@ -618,8 +905,15 @@ func (s *cursedRenderer) resize(w, h int) {
 	// alt screen mode, we always want to redraw because some terminals
 	// would scroll the screen and our content would be lost.
 	s.scr.Erase()
+	// A terminal that gets wider may have no tab stops in the new columns, so
+	// set them again.
+	if s.hardTabs && w != s.width {
+		_, _ = s.scr.WriteString(ansi.SetTabEvery8Columns)
+	}
 	s.width, s.height = w, h
 	s.scr.Resize(s.width, s.height)
+	s.pendingErase = true
+	s.viewStale = true
 	s.mu.Unlock()
 }
 
@@ -630,6 +924,20 @@ func (s *cursedRenderer) clearScreen() {
 	// screen redraw.
 	s.scr.MoveTo(0, 0)
 	s.scr.Erase()
+	s.pendingErase = true
+	s.mu.Unlock()
+}
+
+// clearView implements renderer.
+func (s *cursedRenderer) clearView() {
+	s.mu.Lock()
+	// Blank the view content so the next flush writes nothing to the output.
+	// Terminal mode flags such as AltScreen are preserved so that the screen
+	// mode is restored correctly when the program resumes after the subprocess
+	// exits (see close and start). See issue #431.
+	s.view.Content = ""
+	s.view.Cursor = nil
+	s.view.Images = nil
 	s.mu.Unlock()
 }
 
@@ -693,6 +1001,7 @@ func (s *cursedRenderer) setWidthMethod(method ansi.Method) {
 		_, _ = s.scr.WriteString(ansi.ResetModeUnicodeCore)
 	}
 	s.cellbuf.Method = method
+	s.checked, s.failed = false, -1 // the rows measure differently: check them again
 	s.mu.Unlock()
 }
 
@@ -705,46 +1014,118 @@ func (s *cursedRenderer) insertAbove(str string) error {
 		return nil
 	}
 
+	// render only queues the latest view; the frame ticker draws it later, so
+	// a print can arrive before the view the program just returned is on the
+	// terminal. Draw that view first, so the lines go above what is actually
+	// on screen: scrolling with the old frame's geometry can move rows of the
+	// old frame into the scrollback, and a view that leaves the alt screen
+	// hasn't left it yet, so the lines would be printed on the alt screen and
+	// lost. A view that enters the alt screen is left for later: until then,
+	// the lines are still printed on the normal screen, where they persist.
+	if !s.view.AltScreen {
+		if _, err := s.flushLocked(false); err != nil {
+			return fmt.Errorf("bubbletea: error flushing before insert above: %w", err)
+		}
+	}
+
 	var sb strings.Builder
 	w, h := s.cellbuf.Width(), s.cellbuf.Height()
 	_, y := s.scr.Position()
-
-	// We need to scroll the screen up by the number of lines in the queue.
-	sb.WriteByte('\r')
-	down := h - y - 1
-	if down > 0 {
-		sb.WriteString(ansi.CursorDown(down))
+	// Before the first flush, the cell buffer still has the terminal height
+	// rather than the height of the current inline view.
+	if s.lastView == nil && !s.view.AltScreen {
+		h = uv.NewStyledString(s.view.Content).Height()
+		if y < 0 {
+			y = 0
+		}
 	}
 
 	lines := strings.Split(str, "\n")
 	offset := len(lines)
 	for _, line := range lines {
-		lineWidth := ansi.StringWidth(line)
-		if w > 0 && lineWidth > w {
-			offset += (lineWidth / w)
+		// Count the rows the terminal uses for the line, measured with the
+		// active width method (#1802); a wide character that does not fit in
+		// the last column wraps early, so the total width alone under-counts.
+		// Hardwrap starts a new row for a control character after a full row,
+		// but the terminal doesn't, so count without them.
+		if w > 0 {
+			text := strings.Map(func(r rune) rune {
+				if r < 0x20 || r == 0x7f {
+					return -1
+				}
+				return r
+			}, ansi.Strip(line))
+			offset += strings.Count(s.cellbuf.Method.Hardwrap(text, w, true), "\n")
 		}
 	}
 
-	// Scroll the screen up by the offset to make room for the new lines.
-	sb.WriteString(strings.Repeat("\n", offset))
+	// Making room for the lines scrolls the screen, which pushes the top of
+	// an inline frame into the scrollback when the lines don't fit on the
+	// screen with it. Then the frame is erased instead, the lines are written
+	// where it was, and it's drawn again below them, so the lines that don't
+	// fit above it go into the scrollback.
+	redraw := offset+h > s.height && (s.lastView == nil || !s.lastView.AltScreen)
 
-	// XXX: Now go to the top of the screen, insert new lines, and write
-	// the queued strings. It is important to use [Screen.moveCursor]
-	// instead of [Screen.move] because we don't want to perform any checks
-	// on the cursor position.
-	up := offset + h - 1
-	sb.WriteString(ansi.CursorUp(up))
-	sb.WriteString(ansi.InsertLine(offset))
+	sb.WriteByte('\r')
+	if redraw {
+		if y > 0 {
+			sb.WriteString(ansi.CursorUp(y))
+		}
+		// Erase the frame without starting in its top left cell. When the
+		// frame fills the screen, that's the screen's corner, and tmux takes
+		// an erase from there for a clear and first copies the screen into
+		// its scrollback.
+		sb.WriteString(ansi.EraseLineRight + ansi.CursorForward(1) + ansi.EraseScreenBelow + "\r")
+	} else {
+		// We need to scroll the screen up by the number of lines in the queue.
+		down := h - y - 1
+		if down > 0 {
+			sb.WriteString(ansi.CursorDown(down))
+		}
+
+		// Scroll the screen up by the offset to make room for the new lines.
+		sb.WriteString(strings.Repeat("\n", offset))
+
+		// XXX: Now go to the top of the screen, insert new lines, and write
+		// the queued strings. It is important to use [Screen.moveCursor]
+		// instead of [Screen.move] because we don't want to perform any checks
+		// on the cursor position.
+		up := offset + h - 1
+		sb.WriteString(ansi.CursorUp(up))
+		sb.WriteString(ansi.InsertLine(offset))
+	}
 	for _, line := range lines {
-		sb.WriteString(line)
 		sb.WriteString(ansi.EraseLineRight)
+		sb.WriteString(line)
 		sb.WriteString("\r\n")
 	}
 
 	s.scr.SetPosition(0, 0)
+	if redraw {
+		s.scr.Erase()
+		s.pendingErase = true
+	}
+
+	// Scrolling and inserting lines may move images drawn over the text
+	// differently than the text, so the next frame draws everything again.
+	if s.hasImagesOver() {
+		s.scr.Erase()
+		s.pendingErase = true
+	}
 
 	if s.logger != nil {
 		s.logger.Printf("insert above: %q", sb.String())
+	}
+
+	// A view that enters the alt screen is drawn there by the next flush,
+	// which must not take the lines with it.
+	if redraw && !s.view.AltScreen {
+		// The lines go out in the same update as the frame drawn below them.
+		_, _ = s.scr.WriteString(sb.String())
+		if _, err := s.flushLocked(false); err != nil {
+			return fmt.Errorf("bubbletea: error flushing after insert above: %w", err)
+		}
+		return nil
 	}
 
 	_, err := io.WriteString(s.w, sb.String())
@@ -757,8 +1138,14 @@ func (s *cursedRenderer) insertAbove(str string) error {
 
 // onMouse implements renderer.
 func (s *cursedRenderer) onMouse(m MouseMsg) Cmd {
-	if s.lastView != nil && s.lastView.OnMouse != nil {
-		return s.lastView.OnMouse(m)
+	var onMouse func(MouseMsg) Cmd
+	s.mu.Lock()
+	if s.lastView != nil {
+		onMouse = s.lastView.OnMouse
+	}
+	s.mu.Unlock()
+	if onMouse != nil {
+		return onMouse(m)
 	}
 	return nil
 }
@@ -787,8 +1174,77 @@ func setProgressBar(s *cursedRenderer, pb *ProgressBar) {
 	}
 }
 
+func programStatusEquals(a, b *ProgramStatus) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// setProgramStatus reports cur to the terminal. When cur is nil, or addresses
+// a different record than prev, the record of prev is cleared first.
+func setProgramStatus(s *cursedRenderer, prev, cur *ProgramStatus) {
+	if prev != nil && (cur == nil || cur.ID != prev.ID) {
+		_, _ = s.scr.WriteString(ansi.ClearProgramStatusID(prev.ID))
+	}
+	if cur != nil {
+		_, _ = s.scr.WriteString(ansi.SetProgramStatus(*cur))
+	}
+}
+
+func programResumeEquals(a, b *ProgramResume) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Dir == b.Dir && slices.Equal(a.Args, b.Args)
+}
+
+// setProgramResume reports pr to the terminal. When pr is nil, or can't be
+// reported, the record is cleared so an outdated command isn't resumed.
+// Nothing is sent when the terminal didn't give us a token.
+func setProgramResume(s *cursedRenderer, pr *ProgramResume) {
+	if s.resumeToken == "" {
+		return
+	}
+	pid, now := os.Getpid(), time.Now()
+	var seq string
+	if pr != nil {
+		seq = ansi.SetProgramResume(s.resumeToken, pid, now, *pr)
+	}
+	if seq == "" {
+		seq = ansi.ClearProgramResume(s.resumeToken, pid, now)
+	}
+	_, _ = s.scr.WriteString(seq)
+}
+
+// reportsProgramResume implements renderer.
+func (s *cursedRenderer) reportsProgramResume() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.resumeToken != "" && s.lastView != nil && s.lastView.ProgramResume != nil
+}
+
+// colorEqual reports whether two colors are equal. Colors are compared by
+// their RGBA values, which is all the terminal ever sees, rather than with ==,
+// which panics on [color.Color] implementations whose dynamic type is
+// uncomparable (e.g. a struct containing a slice). A nil color stays distinct
+// from any other color so that resetting a color still works.
+func colorEqual(a, b color.Color) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	ar, ag, ab, aa := a.RGBA()
+	br, bg, bb, ba := b.RGBA()
+	return ar == br && ag == bg && ab == bb && aa == ba
+}
+
 func viewEquals(a, b *View) bool {
 	if a == nil || b == nil {
+		return false
+	}
+
+	if !programStatusEquals(a.ProgramStatus, b.ProgramStatus) ||
+		!programResumeEquals(a.ProgramResume, b.ProgramResume) {
 		return false
 	}
 
@@ -798,9 +1254,10 @@ func viewEquals(a, b *View) bool {
 		a.ReportFocus != b.ReportFocus ||
 		a.MouseMode != b.MouseMode ||
 		a.WindowTitle != b.WindowTitle ||
-		a.ForegroundColor != b.ForegroundColor ||
-		a.BackgroundColor != b.BackgroundColor ||
-		a.KeyboardEnhancements != b.KeyboardEnhancements {
+		!colorEqual(a.ForegroundColor, b.ForegroundColor) ||
+		!colorEqual(a.BackgroundColor, b.BackgroundColor) ||
+		a.KeyboardEnhancements != b.KeyboardEnhancements ||
+		!imagesEqual(a.Images, b.Images) {
 		return false
 	}
 
@@ -812,7 +1269,7 @@ func viewEquals(a, b *View) bool {
 			a.Cursor.Y != b.Cursor.Y ||
 			a.Cursor.Shape != b.Cursor.Shape ||
 			a.Cursor.Blink != b.Cursor.Blink ||
-			a.Cursor.Color != b.Cursor.Color {
+			!colorEqual(a.Cursor.Color, b.Cursor.Color) {
 			return false
 		}
 	}
@@ -827,4 +1284,49 @@ func viewEquals(a, b *View) bool {
 	}
 
 	return true
+}
+
+func keyboardEnhancementsFlags(ke KeyboardEnhancements) int {
+	flags := 1 // always enable basic key disambiguation
+	if ke.ReportEventTypes {
+		flags |= ansi.KittyReportEventTypes
+	}
+	if ke.ReportAlternateKeys {
+		flags |= ansi.KittyReportAlternateKeys
+	}
+	if ke.ReportAllKeysAsEscapeCodes {
+		flags |= ansi.KittyReportAllKeysAsEscapeCodes
+	}
+	if ke.ReportAssociatedText {
+		flags |= ansi.KittyReportAssociatedKeys
+	}
+	return flags
+}
+
+// changedRows is how many of rows differ from was, row for row: all of them
+// when the frame changed shape.
+func changedRows(rows, was []string) int {
+	if len(rows) != len(was) {
+		return len(rows)
+	}
+	n := 0
+	for y := range rows {
+		if rows[y] != was[y] {
+			n++
+		}
+	}
+	return n
+}
+
+// untrackedCells is a cell buffer as a [uv.Screen], without the change
+// tracking of a [uv.RenderBuffer]: what is drawn into it is not compared with
+// what it replaces, and no line is touched.
+type untrackedCells struct {
+	*uv.Buffer
+	method ansi.Method
+}
+
+// WidthMethod returns the width method used to measure the cells.
+func (c *untrackedCells) WidthMethod() uv.WidthMethod {
+	return c.method
 }
