@@ -140,6 +140,23 @@ func TestNotificationSequence(t *testing.T) {
 		},
 		"unsupported": {proto: notifyNone, n: build, want: ""},
 		"empty":       {proto: notifyOSC9, n: Notification{}, want: ""},
+		"osc9 control only": {
+			proto: notifyOSC9, n: Notification{Title: "\x1b\a", Body: "\x00"}, want: "",
+		},
+		"osc777 control only": {
+			proto: notifyOSC777, n: Notification{Title: "\x1b\a", Body: "\x00"}, want: "",
+		},
+		"osc99 control only": {
+			proto: notifyOSC99, n: Notification{Title: "\x1b\a", Body: "\x00"}, want: "",
+		},
+		"osc9 control title, real body": {
+			proto: notifyOSC9, n: Notification{Title: "\x1b\a", Body: "Done"},
+			want: "\x1b]9;Done\a",
+		},
+		"osc777 control title, real body": {
+			proto: notifyOSC777, n: Notification{Title: "\x1b\a", Body: "Done"},
+			want: "\x1b]777;notify;Done;\a",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := notificationSequence(tc.proto, tc.n, "bubbletea-1", tc.clicks, uv.Environ(tc.env))
@@ -221,6 +238,8 @@ func TestParseNotificationReply(t *testing.T) {
 		"other OSC":        {"\x1b]9;hi\a", nil},
 		"OSC 999":          {"\x1b]999;i=x;\a", nil},
 		"no fields":        {"\x1b]99;\a", nil},
+		"click, no ID":     {"\x1b]99;;\a", nil},
+		"click, empty ID":  {"\x1b]99;i=;\a", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := parseNotificationReply(tc.in); got != tc.want {
