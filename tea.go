@@ -565,7 +565,7 @@ type Program struct {
 	errs         chan error
 	writeErr     error // first error writing to the output; guarded by writeErrMu
 	writeErrMu   sync.Mutex
-	finished     chan struct{}
+	finished     chan struct{} // closed when Run returns; guarded by runMu
 	runMu        sync.Mutex
 	shutdownOnce sync.Once
 	started      atomic.Bool
@@ -1217,7 +1217,10 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 		}
 	}()
 
-	p.finished = make(chan struct{})
+	// The first run keeps NewProgram's channel: Wait may already be using it.
+	if p.ranOnce {
+		p.finished = make(chan struct{})
+	}
 	defer close(p.finished)
 
 	if p.tracePath != "" {
@@ -1515,7 +1518,10 @@ func (p *Program) Kill() {
 
 // Wait waits/blocks until the underlying Program finished shutting down.
 func (p *Program) Wait() {
-	<-p.finished
+	p.runMu.Lock()
+	finished := p.finished
+	p.runMu.Unlock()
+	<-finished
 }
 
 // execute writes the given sequence to the program output.
