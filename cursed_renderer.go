@@ -871,6 +871,11 @@ func (s *cursedRenderer) render(v View) {
 		}
 	}
 	v.Content = expandTabs(v.Content, s.cellbuf.Method)
+	if viewEquals(s.lastView, &v) {
+		// There may be no flush for an unchanged view, but its handler can
+		// have captured newer model state.
+		s.lastView.OnMouse = v.OnMouse
+	}
 	s.view = v
 	s.viewStale = false
 }
