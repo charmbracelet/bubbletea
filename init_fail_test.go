@@ -12,7 +12,7 @@ import (
 func TestKillAfterInputReaderInitFailure(t *testing.T) {
 	r, w, err := os.Pipe()
 	if err != nil {
-		t.Fatal(err)
+		t.Skipf("os.Pipe unavailable: %v", err)
 	}
 	_ = w.Close()
 	_ = r.Close()
