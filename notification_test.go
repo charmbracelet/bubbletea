@@ -30,7 +30,11 @@ func TestNotifyProtocolFromEnv(t *testing.T) {
 		"iterm2":            {[]string{"TERM_PROGRAM=iTerm.app"}, notifyOSC9},
 		"iterm2 over ssh":   {[]string{"LC_TERMINAL=iTerm2"}, notifyOSC9},
 		"windows terminal":  {[]string{"WT_SESSION=abc"}, notifyOSC777},
-		"kitty beats iterm": {[]string{"TERM=xterm-kitty", "LC_TERMINAL=iTerm2"}, notifyOSC99},
+		"kitty beats iterm":       {[]string{"TERM=xterm-kitty", "LC_TERMINAL=iTerm2"}, notifyOSC99},
+		"mixed-case kitty TERM":   {[]string{"TERM=xterm-Kitty"}, notifyOSC99},
+		"mixed-case ghostty prog": {[]string{"TERM_PROGRAM=Ghostty"}, notifyOSC777},
+		"lowercase wezterm prog":  {[]string{"TERM_PROGRAM=wezterm"}, notifyOSC777},
+		"lowercase iterm2 term":   {[]string{"LC_TERMINAL=iterm2"}, notifyOSC9},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := notifyProtocolFromEnv(uv.Environ(tc.env)); got != tc.want {

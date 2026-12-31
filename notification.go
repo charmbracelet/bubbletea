@@ -295,21 +295,22 @@ const notifyMaxPayload = 2048
 // variables set by known terminals. OSC 777 is preferred over OSC 9 where both
 // work because it carries a title.
 func notifyProtocolFromEnv(env uv.Environ) notifyProtocol {
-	termName := env.Getenv("TERM")
+	termName := strings.ToLower(env.Getenv("TERM"))
 	termProg := env.Getenv("TERM_PROGRAM")
+	lcTerm := env.Getenv("LC_TERMINAL")
 	has := func(key string) bool { return env.Getenv(key) != "" }
 
 	switch {
 	case has("KITTY_WINDOW_ID") || strings.Contains(termName, "kitty"):
 		return notifyOSC99
-	case termProg == "ghostty" || strings.Contains(termName, "ghostty") || has("GHOSTTY_RESOURCES_DIR"),
-		termProg == "WezTerm" || has("WEZTERM_EXECUTABLE"),
+	case strings.EqualFold(termProg, "ghostty") || strings.Contains(termName, "ghostty") || has("GHOSTTY_RESOURCES_DIR"),
+		strings.EqualFold(termProg, "wezterm") || has("WEZTERM_EXECUTABLE"),
 		strings.HasPrefix(termName, "foot"),
 		strings.HasPrefix(termName, "rxvt-unicode"),
 		has("VTE_VERSION"),
 		has("WT_SESSION"): // Windows Terminal 1.26+, with allowOSC777 on
 		return notifyOSC777
-	case termProg == "iTerm.app" || env.Getenv("LC_TERMINAL") == "iTerm2":
+	case strings.EqualFold(termProg, "iTerm.app") || strings.EqualFold(lcTerm, "iTerm2"):
 		return notifyOSC9
 	}
 	return notifyNone
