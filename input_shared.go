@@ -73,7 +73,7 @@ func (s *sharedInput) fill() {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.buf, s.err = buf[:n], err
+	s.buf, s.err = append(s.buf, buf[:n]...), err // unread may have added to buf
 	close(s.reading)
 	s.reading = nil
 }

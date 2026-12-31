@@ -82,6 +82,28 @@ func TestSharedInputKeepsUnwrittenInput(t *testing.T) {
 	}
 }
 
+func TestSharedInputKeepsUnreadDuringRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pr, pw := io.Pipe()
+		in := &sharedInput{r: pr}
+
+		r := in.newReader()
+		go r.Read(make([]byte, 8)) //nolint:errcheck
+		synctest.Wait()
+		r.Cancel()
+
+		in.unread([]byte("ab"))
+		_, _ = io.WriteString(pw, "cd")
+		_ = pw.Close()
+		synctest.Wait()
+
+		got, err := io.ReadAll(in.newReader())
+		if err != nil || string(got) != "abcd" {
+			t.Errorf("got %q, %v, want %q", got, err, "abcd")
+		}
+	})
+}
+
 // Input that arrives while the terminal is released is for the program once it
 // has the terminal back.
 func TestReleaseTerminalKeepsInput(t *testing.T) {
