@@ -107,10 +107,12 @@ type screenImage struct {
 	under []color.Color
 
 	// For Sixel and iTerm2: seq is the key of the sequence the image was last
-	// drawn with, and drawnAt are the cells it was drawn at, if drawn.
-	seq     seqKey
-	drawn   bool
-	drawnAt uv.Rectangle
+	// drawn with. The screen cells can stay the same as a picture scrolls
+	// behind a clip, so remember both the cells and the offset into the box.
+	seq      seqKey
+	drawn    bool
+	drawnAt  uv.Rectangle
+	drawnOff image.Point
 }
 
 // imageCell marks a cell covered by an image that's drawn over the text,
@@ -392,7 +394,7 @@ func (s *cursedRenderer) drawImagesOver(gone []*screenImage, erased bool) {
 			e.drawn = false
 			continue
 		}
-		if erased || !e.drawn || e.drawnAt != e.vis || s.scr.Painted(e.vis) {
+		if erased || !e.drawn || e.drawnAt != e.vis || e.drawnOff != e.off || s.scr.Painted(e.vis) {
 			redraw[i] = true
 			dirty = append(dirty, e.vis)
 		}
@@ -425,7 +427,7 @@ func (s *cursedRenderer) drawImagesOver(gone []*screenImage, erased bool) {
 		if !redraw[i] {
 			continue
 		}
-		e.drawn, e.drawnAt = true, e.vis
+		e.drawn, e.drawnAt, e.drawnOff = true, e.vis, e.off
 		draw := e.vis
 		if s.imgCaps.protocol == ImageProtocolSixel {
 			draw.Max.Y = min(draw.Max.Y, bottom)
