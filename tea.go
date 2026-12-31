@@ -565,7 +565,8 @@ type Program struct {
 	errs         chan error
 	writeErr     error // first error writing to the output; guarded by writeErrMu
 	writeErrMu   sync.Mutex
-	finished     chan struct{}
+	finished     chan struct{} // guarded by finishedMu
+	finishedMu   sync.Mutex
 	runMu        sync.Mutex
 	shutdownOnce sync.Once
 	started      atomic.Bool
@@ -769,7 +770,9 @@ func (p *Program) handleSignals() chan struct{} {
 	// Run sets finished before it starts the handlers. Read it here, not in
 	// the goroutine below, which may still be running when Run is called
 	// again and replaces it.
+	p.finishedMu.Lock()
 	finished := p.finished
+	p.finishedMu.Unlock()
 
 	// Listen for SIGINT and SIGTERM.
 	//
@@ -1217,8 +1220,21 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 		}
 	}()
 
-	p.finished = make(chan struct{})
-	defer close(p.finished)
+	// Keep the channel made by NewProgram (or still open from a Run that
+	// never closed it) so a Wait called before Run returns when this Run
+	// does. Only a channel closed by a previous Run is replaced.
+	p.finishedMu.Lock()
+	if p.finished == nil {
+		p.finished = make(chan struct{})
+	}
+	select {
+	case <-p.finished:
+		p.finished = make(chan struct{})
+	default:
+	}
+	finished := p.finished
+	p.finishedMu.Unlock()
+	defer close(finished)
 
 	if p.tracePath != "" {
 		if f, err := os.OpenFile(p.tracePath, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o600); err == nil {
@@ -1515,7 +1531,10 @@ func (p *Program) Kill() {
 
 // Wait waits/blocks until the underlying Program finished shutting down.
 func (p *Program) Wait() {
-	<-p.finished
+	p.finishedMu.Lock()
+	finished := p.finished
+	p.finishedMu.Unlock()
+	<-finished
 }
 
 // execute writes the given sequence to the program output.
