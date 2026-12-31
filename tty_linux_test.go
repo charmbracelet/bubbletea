@@ -5,6 +5,7 @@ package tea
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -183,5 +184,44 @@ func TestKillDuringExecOnTerminal(t *testing.T) {
 
 	if !isCanonical(t, pts) {
 		t.Error("the program left the terminal in raw mode")
+	}
+}
+
+// sizeRequestsModel asks for the window size several times at once. It quits
+// when it has the answer to each request and the size the program starts with.
+type sizeRequestsModel struct{ requests, answers int }
+
+func (m sizeRequestsModel) Init() Cmd {
+	cmds := make([]Cmd, m.requests)
+	for i := range cmds {
+		cmds[i] = RequestWindowSize
+	}
+	return Batch(cmds...)
+}
+
+func (m sizeRequestsModel) Update(msg Msg) (Model, Cmd) {
+	if _, ok := msg.(WindowSizeMsg); ok {
+		m.answers++
+		if m.answers == m.requests+1 {
+			return m, Quit
+		}
+	}
+	return m, nil
+}
+
+func (m sizeRequestsModel) View() View { return NewView("") }
+
+// TestConcurrentWindowSizeRequests checks that window size requests can run at
+// the same time. Each one checks the size in a goroutine of its own, so this
+// fails under the race detector if they share state.
+func TestConcurrentWindowSizeRequests(t *testing.T) {
+	t.Parallel()
+	pts := openPty(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	p := NewProgram(sizeRequestsModel{requests: 20}, WithContext(ctx), WithInput(pts), WithOutput(pts))
+	if _, err := p.Run(); err != nil {
+		t.Fatal(err)
 	}
 }
