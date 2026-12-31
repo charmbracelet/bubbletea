@@ -584,12 +584,9 @@ type Program struct {
 	output    io.Writer
 	outputBuf bytes.Buffer // buffer used to queue commands to be sent to the output
 
-	// ttyOutput is null if output is not a TTY.
-	ttyOutput term.File
-	// ttyMu guards ttyOutput and the window dimensions width and height, which
-	// the resize listener goroutine reads while the terminal is being initialized
-	// or restored, e.g. around ExecProcess and Suspend. See #1943.
-	ttyMu               sync.RWMutex
+	// ttyOutput is null if output is not a TTY. It is set only once, as the
+	// resize listener reads it while the terminal is restored.
+	ttyOutput           term.File
 	previousOutputState *term.State
 	renderer            renderer
 
@@ -1310,13 +1307,11 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 	}
 
 	// Get the initial window size.
-	p.ttyMu.RLock()
 	width, height := p.width, p.height
 	if p.ttyOutput != nil {
 		// Set the initial size of the terminal.
 		w, h, err := term.GetSize(p.ttyOutput.Fd())
 		if err != nil {
-			p.ttyMu.RUnlock()
 			_ = p.restoreTerminalState()
 			return p.initialModel, fmt.Errorf("bubbletea: error getting terminal size: %w", err)
 		}
@@ -1327,12 +1322,9 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 		// COLUMNS/LINES or the defaults. Elsewhere non-TTY output keeps 0x0.
 		width, height = p.fallbackDimensions(width, height)
 	}
-	p.ttyMu.RUnlock()
 
-	p.ttyMu.Lock()
 	p.width, p.height = width, height
-	resizeMsg := WindowSizeMsg{Width: width, Height: height}
-	p.ttyMu.Unlock()
+	resizeMsg := WindowSizeMsg{Width: p.width, Height: p.height}
 
 	if p.renderer == nil {
 		if p.disableRenderer {
