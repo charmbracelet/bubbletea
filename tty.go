@@ -302,26 +302,33 @@ func (p *Program) fallbackDimensions(width, height int) (int, int) {
 	return width, height
 }
 
-// checkResize detects the current size of the output and informs the program
-// via a WindowSizeMsg.
-func (p *Program) checkResize() {
+// windowSize returns the size of the output as a WindowSizeMsg, or nil if the
+// output isn't a terminal. Nothing may use the output once Run returns, so
+// don't call this from a goroutine that shutdown doesn't wait for.
+func (p *Program) windowSize() (Msg, error) {
 	if p.ttyOutput == nil {
-		// can't query window size
-		return
+		return nil, nil //nolint:nilnil
 	}
 
 	w, h, err := term.GetSize(p.ttyOutput.Fd())
 	if err != nil {
+		return nil, err //nolint:wrapcheck
+	}
+	w, h = p.fallbackDimensions(w, h)
+	return WindowSizeMsg{Width: w, Height: h}, nil
+}
+
+// sendWindowSize informs the program of the result of windowSize.
+func (p *Program) sendWindowSize(size Msg, err error) {
+	switch {
+	case err != nil:
 		select {
 		case <-p.ctx.Done():
 		case p.errs <- err:
 		}
-
-		return
+	case size != nil:
+		p.Send(size)
 	}
-
-	w, h = p.fallbackDimensions(w, h)
-	p.Send(WindowSizeMsg{Width: w, Height: h})
 }
 
 // OpenTTY opens the running terminal's TTY for reading and writing.
