@@ -1469,6 +1469,37 @@ func answerTmuxProbe(t *testing.T, p *Program, allowed bool) {
 	}
 }
 
+func TestImageSupportDA1WhileProbingTmux(t *testing.T) {
+	t.Parallel()
+	p := NewProgram(imageSupportModel{},
+		WithContext(t.Context()),
+		WithInput(&bytes.Buffer{}),
+		WithOutput(io.Discard),
+		WithEnvironment([]string{"TERM=tmux-256color", "TMUX=/tmp/tmux"}),
+		WithColorProfile(colorprofile.TrueColor),
+	)
+	p.tmuxPassthrough = func(uv.Environ) (bool, bool) { return true, true }
+
+	p.noteDA1Requests(ansi.RequestPrimaryDeviceAttributes)
+	p.startImageQuery(false)
+	p.imageReply(uv.PrimaryDeviceAttributesEvent{1, 2, 4})
+	if q := &p.imgQuery; q.state != imageQueryRunning || q.da1 != 0 {
+		t.Fatalf("image query state = %v, DA1 replies = %d before sending queries", q.state, q.da1)
+	}
+	if pending := p.da1Pending.Load(); pending != 0 {
+		t.Fatalf("program DA1 replies pending = %d, want 0", pending)
+	}
+
+	answerTmuxProbe(t, p, true)
+	p.imageReply(uv.KittyGraphicsEvent{Options: kitty.Options{ID: kittyQueryID}, Payload: []byte("OK")})
+	p.imageReply(TerminalVersionMsg{Name: "kitty(0.40.0)"})
+	p.imageReply(uv.PrimaryDeviceAttributesEvent{1, 2, 4}) // tmux
+	p.imageReply(uv.PrimaryDeviceAttributesEvent{62, 52})  // kitty
+	if got := p.imgQuery.protocol; got != ImageProtocolKitty {
+		t.Fatalf("protocol = %s, want %s", got, ImageProtocolKitty)
+	}
+}
+
 // The event loop doesn't wait for tmux to say whether it allows passthrough.
 func TestImageCheckAsksTmuxAside(t *testing.T) {
 	t.Parallel()
