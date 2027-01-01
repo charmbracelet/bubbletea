@@ -1075,10 +1075,7 @@ func (s *cursedRenderer) insertAbove(str string) error {
 
 	if s.profile != colorprofile.TrueColor {
 		// Views are downsampled when they're drawn, but this is written as is.
-		var conv strings.Builder
-		cw := colorprofile.Writer{Forward: &conv, Profile: s.profile}
-		_, _ = cw.WriteString(str) // writing to a strings.Builder cannot fail
-		str = conv.String()
+		str = downsample(str, s.profile)
 	}
 
 	var sb strings.Builder
@@ -1304,6 +1301,43 @@ func colorEqual(a, b color.Color) bool {
 	ar, ag, ab, aa := a.RGBA()
 	br, bg, bb, ba := b.RGBA()
 	return ar == br && ag == bg && ab == bb && aa == ba
+}
+
+// downsample converts the colors in str to ones that the profile has. It reads
+// styles as a view does, so broken ones are left out.
+func downsample(str string, profile colorprofile.Profile) string {
+	if profile <= colorprofile.NoTTY {
+		return ansi.Strip(str)
+	}
+
+	var b strings.Builder
+	var pen, last uv.Style
+	var state byte
+	p := ansi.GetParser()
+	defer ansi.PutParser(p)
+	for len(str) > 0 {
+		p.Reset() // a sequence that is cut off leaves the last command in place
+		seq, _, n, newState := ansi.DecodeSequence(str, state, p)
+		if ansi.HasCsiPrefix(seq) && p.Command() == 'm' {
+			uv.ReadStyle(p.Params(), &pen)
+			style := uv.ConvertStyle(pen, profile)
+			diff := style.Diff(&last)
+			if diff == "" {
+				// Repeat the style instead of writing nothing: a sequence cut
+				// off before this one would take the next text with it.
+				diff = style.String()
+			}
+			if style.IsZero() {
+				diff = ansi.ResetStyle // also ends a style of an earlier print
+			}
+			b.WriteString(diff)
+			last = style
+		} else {
+			b.WriteString(seq)
+		}
+		str, state = str[n:], newState
+	}
+	return b.String()
 }
 
 // tabWidth is the number of columns between the tab stops of a view.
