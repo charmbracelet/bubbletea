@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -206,5 +208,51 @@ func TestKillDuringExecOnTerminal(t *testing.T) {
 
 	if !isCanonical(t, pts) {
 		t.Error("the program left the terminal in raw mode")
+	}
+}
+
+// When stdin is not a TTY, Run opens the controlling terminal via OpenTTY and
+// closes it on return. A subsequent Run on the same Program must open a fresh
+// TTY instead of reusing the closed file.
+func TestRunTwiceWithNonTTYStdin(t *testing.T) {
+	if os.Getenv("BUBBLETEA_TEST_RERUN_OPENTTY") == "1" {
+		p := NewProgram(quitModel{}, WithOutput(io.Discard), WithoutSignals())
+		if _, err := p.Run(); err != nil {
+			t.Fatalf("first Run failed: %v", err)
+		}
+		if _, err := p.Run(); err != nil {
+			t.Fatalf("second Run failed: %v", err)
+		}
+		return
+	}
+
+	t.Parallel()
+	pts := openPty(t)
+	if !isCanonical(t, pts) {
+		t.Fatal("expected a new terminal to be in canonical mode")
+	}
+
+	devNull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = devNull.Close() })
+
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRunTwiceWithNonTTYStdin$")
+	cmd.Env = append(os.Environ(), "BUBBLETEA_TEST_RERUN_OPENTTY=1")
+	cmd.Stdin = devNull
+	cmd.ExtraFiles = []*os.File{pts}
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		Setsid:  true,
+		Setctty: true,
+		Ctty:    3,
+	}
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("subprocess failed: %v\n%s", err, out)
+	}
+	if !isCanonical(t, pts) {
+		t.Error("program left the terminal in raw mode")
 	}
 }

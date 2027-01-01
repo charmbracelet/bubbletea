@@ -1343,11 +1343,9 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 			}
 			// Nothing else owns these files: close them when Run returns so
 			// each Run doesn't leak a /dev/tty fd (on Windows, CONIN$ and
-			// CONOUT$ handles).
-			defer func() {
-				_ = ttyIn.Close()
-				_ = ttyOut.Close()
-			}()
+			// CONOUT$ handles). Clear references to ttyIn so a subsequent Run
+			// opens a fresh TTY instead of reusing the closed file.
+			defer p.closeOpenedTTY(ttyIn, ttyOut)
 			p.input = ttyIn
 		}
 	}
