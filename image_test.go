@@ -92,7 +92,7 @@ func (it *imageTest) close(step string) string {
 	if _, err := it.r.flush(true); err != nil {
 		it.t.Fatal(err)
 	}
-	if err := it.r.close(); err != nil {
+	if err := it.r.close(false); err != nil {
 		it.t.Fatal(err)
 	}
 	return it.take(step)

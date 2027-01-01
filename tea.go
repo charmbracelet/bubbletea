@@ -1699,7 +1699,7 @@ func (p *Program) shutdown(kill bool) {
 		}
 
 		if p.renderer != nil {
-			p.stopRenderer(kill)
+			p.stopRenderer(kill, true)
 		}
 
 		// Read the replies to queries that are still in flight, so they don't
@@ -1747,7 +1747,7 @@ func (p *Program) releaseTerminal(reset bool) error {
 	}
 
 	if p.renderer != nil {
-		p.stopRenderer(false)
+		p.stopRenderer(false, false)
 		if reset {
 			p.renderer.reset()
 		}
@@ -1962,8 +1962,8 @@ func (p *Program) flushFrame() (drew, ok bool) {
 
 // stopRenderer stops the renderer.
 // If kill is true, the renderer will be stopped immediately without flushing
-// the last frame.
-func (p *Program) stopRenderer(kill bool) {
+// the last frame. done is false when the program may start the renderer again.
+func (p *Program) stopRenderer(kill, done bool) {
 	// Stop the renderer before acquiring the mutex to avoid a deadlock.
 	if p.rendererRunning.CompareAndSwap(true, false) {
 		p.rendererDone <- struct{}{}
@@ -1979,5 +1979,5 @@ func (p *Program) stopRenderer(kill bool) {
 	// the program's screen: write it before the renderer leaves that.
 	p.keepWriteErr(p.flush())
 
-	p.keepWriteErr(p.renderer.close())
+	p.keepWriteErr(p.renderer.close(done))
 }

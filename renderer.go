@@ -19,8 +19,10 @@ type renderer interface {
 	// start starts the renderer.
 	start()
 
-	// close closes the renderer and flushes any remaining data.
-	close() error
+	// close closes the renderer and flushes any remaining data. done is false
+	// when the program only releases the terminal and may start the renderer
+	// again.
+	close(done bool) error
 
 	// render renders a frame to the output.
 	render(View)

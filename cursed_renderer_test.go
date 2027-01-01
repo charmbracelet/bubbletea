@@ -39,7 +39,7 @@ func TestCursedRendererWcWidthDoesNotEnableUnicodeMode(t *testing.T) {
 	}
 
 	out.Reset()
-	if err := r.close(); err != nil {
+	if err := r.close(false); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Contains(out.String(), ansi.ResetModeUnicodeCore); got != false {
@@ -69,7 +69,7 @@ func TestCursedRendererResumeRestoresUnicodeMode(t *testing.T) {
 	}
 
 	out.Reset()
-	if err := r.close(); err != nil {
+	if err := r.close(false); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Contains(out.String(), ansi.ResetModeUnicodeCore); got != true {
@@ -506,7 +506,7 @@ func TestCursedRenderer_restoresKittyKeyboardStack(t *testing.T) {
 
 	// Stop the renderer (as on suspend or ExecProcess) and start it again:
 	// close pops the stack entry, start pushes it back.
-	if err := r.close(); err != nil {
+	if err := r.close(false); err != nil {
 		t.Fatal(err)
 	}
 	r.start()
@@ -518,7 +518,7 @@ func TestCursedRenderer_restoresKittyKeyboardStack(t *testing.T) {
 	view.AltScreen = false
 	render(view)
 
-	if err := r.close(); err != nil {
+	if err := r.close(false); err != nil {
 		t.Fatal(err)
 	}
 
