@@ -300,11 +300,14 @@ func (s *cursedRenderer) close() (err error) {
 		if lv.ProgressBar != nil && lv.ProgressBar.State != ProgressBarNone {
 			_, _ = s.scr.WriteString(ansi.ResetProgressBar)
 		}
-		// Unlike the progress bar, the program status is left in place: done
-		// and error reports should outlive the program, and terminals drop
-		// working and blocked records when the process exits. So is the
-		// resume command: a closing terminal needs it, and terminals drop it
-		// when the process exits.
+		// Done and error should outlive the program. Anything else would go
+		// stale, as terminals only drop it when the process exits, which it
+		// doesn't on suspend and exec. start sends the status again.
+		if ps := lv.ProgramStatus; ps != nil && ps.State != ProgramStateDone && ps.State != ProgramStateError {
+			_, _ = s.scr.WriteString(ansi.ClearProgramStatusID(ps.ID))
+		}
+		// The resume command is left in place: a closing terminal needs it,
+		// and terminals drop it when the process exits.
 	}
 
 	if s.cellbuf.Method == ansi.GraphemeWidth {

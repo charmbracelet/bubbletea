@@ -181,10 +181,9 @@ type View struct {
 	// The status usually addresses the root record (empty ID). Changing it
 	// sends a new report, and setting it back to nil clears the record.
 	//
-	// The status is not cleared when the program exits, so done and error
-	// reports stay visible to the user. Report [ProgramStateDone],
-	// [ProgramStateError], or [ProgramStateIdle] before quitting rather than
-	// leaving a working or blocked status behind.
+	// When the program exits, is suspended, or runs another one with [Exec], a
+	// done or error status is left for the user to find and any other status is
+	// cleared. It is sent again when the program resumes.
 	ProgramStatus *ProgramStatus
 
 	// ProgramResume when not nil, tells the terminal how to resume the

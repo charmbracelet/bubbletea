@@ -86,3 +86,50 @@ func TestTranslateProgramStatusSupport(t *testing.T) {
 		t.Fatalf("got %T, want ProgramStatusSupportMsg", got)
 	}
 }
+
+func TestCursedRenderer_programStatusClose(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		status ProgramStatus
+		clear  string // what close writes, if anything
+	}{
+		{ProgramStatus{State: ProgramStateIdle}, ansi.ClearProgramStatus},
+		{ProgramStatus{State: ProgramStateWorking}, ansi.ClearProgramStatus},
+		{ProgramStatus{State: ProgramStateBlocked}, ansi.ClearProgramStatus},
+		{ProgramStatus{State: ProgramStateWorking, ID: "job"}, ansi.ClearProgramStatusID("job")},
+		{ProgramStatus{State: ProgramStateDone}, ""},
+		{ProgramStatus{State: ProgramStateError}, ""},
+	} {
+		t.Run(string(tc.status.State)+tc.status.ID, func(t *testing.T) {
+			t.Parallel()
+
+			var out bytes.Buffer
+			r := newCursedRenderer(&out, []string{"TERM=xterm-256color"}, 80, 24)
+			r.start()
+			v := NewView("hello")
+			v.ProgramStatus = &tc.status
+			r.render(v)
+			if _, err := r.flush(false); err != nil {
+				t.Fatal(err)
+			}
+
+			out.Reset()
+			if err := r.close(); err != nil {
+				t.Fatal(err)
+			}
+			if got := out.String(); strings.Contains(got, "7501") != (tc.clear != "") || !strings.Contains(got, tc.clear) {
+				t.Errorf("close wrote %q, want %q in it", got, tc.clear)
+			}
+
+			out.Reset()
+			r.start()
+			if _, err := r.flush(false); err != nil {
+				t.Fatal(err)
+			}
+			if got := out.String(); !strings.Contains(got, ansi.SetProgramStatus(tc.status)) {
+				t.Errorf("the status wasn't sent again on resume: %q", got)
+			}
+		})
+	}
+}
