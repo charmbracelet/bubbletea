@@ -66,3 +66,6 @@ func (nilRenderer) setImageCaps(imageCaps) {}
 
 // holdModifyOtherKeys implements the Renderer interface.
 func (nilRenderer) holdModifyOtherKeys(bool) {}
+
+// enableUnicodeCore implements the Renderer interface.
+func (n nilRenderer) enableUnicodeCore() {}

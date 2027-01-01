@@ -17,6 +17,7 @@ func TestCursedRendererEnablesUnicodeModeForGraphemeWidth(t *testing.T) {
 	var out bytes.Buffer
 	r := newCursedRenderer(&out, []string{"TERM=xterm-256color"}, 10, 3)
 	r.start()
+	r.enableUnicodeCore()
 	r.setWidthMethod(ansi.GraphemeWidth)
 	r.render(NewView("hello"))
 	if _, err := r.flush(false); err != nil {
@@ -62,6 +63,7 @@ func TestCursedRendererResumeRestoresUnicodeMode(t *testing.T) {
 	var out bytes.Buffer
 	r := newCursedRenderer(&out, []string{"TERM=xterm-256color"}, 10, 3)
 	r.start()
+	r.enableUnicodeCore()
 	r.setWidthMethod(ansi.GraphemeWidth)
 	r.render(NewView("hello"))
 	if _, err := r.flush(false); err != nil {

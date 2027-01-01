@@ -26,10 +26,10 @@ github.com/charmbracelet/colorprofile v0.4.3 h1:QPa1IWkYI+AOB+fE+mg/5/4HRMZcaXex
 github.com/charmbracelet/colorprofile v0.4.3/go.mod h1:/zT4BhpD5aGFpqQQqw7a+VtHCzu+zrQtt1zhMt9mR4Q=
 github.com/charmbracelet/harmonica v0.2.0 h1:8NxJWRWg/bzKqqEaaeFNipOu77YR5t8aSwG4pgaUBiQ=
 github.com/charmbracelet/harmonica v0.2.0/go.mod h1:KSri/1RMQOZLbw7AHqgcBycp8pgJnQMYYT8QZRqZ1Ao=
-github.com/charmbracelet/ultraviolet v0.0.0-20261229074204-f495e02b24d4 h1:LeJ1+SNKQfdAX2om1PI2TuZ/j4iMGjZccksuK2eX+go=
-github.com/charmbracelet/ultraviolet v0.0.0-20261229074204-f495e02b24d4/go.mod h1:3WVhFXY9q6Me6BgD5jBUGX89Qh3f/smPTjU/pM5cojM=
-github.com/charmbracelet/x/ansi v0.12.3 h1:03sVvWwQHjdoHQpDc+9TO9Ye+W9/5py7NAGjhQzWYMk=
-github.com/charmbracelet/x/ansi v0.12.3/go.mod h1:VriA6uP9b0coGYbav+i7CTkODxogU13dbMUUOcG9z4c=
+github.com/charmbracelet/ultraviolet v0.0.0-20270101174425-c5a01d595672 h1:7CPZ3IGpRoVgplBz53KPJpySm9QmAIxHnh2Mhh944Do=
+github.com/charmbracelet/ultraviolet v0.0.0-20270101174425-c5a01d595672/go.mod h1:Uy+uIh9+RT/KBibd6nIsacmJCjpoJRoISr5v2tcCRqU=
+github.com/charmbracelet/x/ansi v0.12.5-0.20270101173953-a2924911460b h1:ONPN1ebgBSv7tJ7nVtg4yLmGXpYBVO5wnvcrUD83CVo=
+github.com/charmbracelet/x/ansi v0.12.5-0.20270101173953-a2924911460b/go.mod h1:VriA6uP9b0coGYbav+i7CTkODxogU13dbMUUOcG9z4c=
 github.com/charmbracelet/x/exp/charmtone v0.1.1 h1:U+4gjU6UtqAvPELgtJ6454IAJqCFZUmmfirjKMNWZ4g=
 github.com/charmbracelet/x/exp/charmtone v0.1.1/go.mod h1:XmxiZRfaUHeBHaBEazOLoj7JnKpPtgRLbMNaAdZnXp8=
 github.com/charmbracelet/x/exp/golden v0.1.0 h1:qgUxGaHX4I8Fg077vD+54+qFmDWrgO19lTCQLblHWko=

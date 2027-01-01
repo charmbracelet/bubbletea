@@ -665,6 +665,9 @@ type Program struct {
 	imageProtocol ImageProtocol
 	// imgQuery is the check of how the terminal draws images.
 	imgQuery imageQuery
+
+	// widthQuery is the check of how the terminal measures text.
+	widthQuery widthQuery
 	// tmuxPassthrough replaces [tmuxPassthrough] in tests.
 	tmuxPassthrough func(uv.Environ) (allowed, known bool)
 
@@ -906,6 +909,12 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 			if m, ok := msg.(awaitedMsg); ok {
 				msg, ack = m.msg, m.done
 			}
+			if ack == nil && p.widthReply(msg) { // answers don't come from a command
+				if p.widthQuery.probe.Done() {
+					p.render(model)
+				}
+				continue
+			}
 			msg = p.translateInputEvent(msg)
 
 			if size, ok := msg.(WindowSizeMsg); ok && !isPlausibleWindowSize(size.Width, size.Height) {
@@ -956,7 +965,7 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 					}
 				case ansi.ModeUnicodeCore:
 					if msg.Value == ansi.ModeReset || msg.Value == ansi.ModeSet || msg.Value == ansi.ModePermanentlySet {
-						p.renderer.setWidthMethod(ansi.GraphemeWidth)
+						p.unicodeCoreSupported(msg.Value)
 					}
 				}
 
@@ -1311,6 +1320,7 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 		p.writeErr = nil
 		p.writeErrMu.Unlock()
 		p.imgQuery = imageQuery{}
+		p.widthQuery = widthQuery{}
 		if p.renderer != nil {
 			// A check the last run didn't finish may still hold it.
 			p.renderer.holdModifyOtherKeys(false)
@@ -1472,6 +1482,7 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 		// it once we get the response.
 		p.executeQuery(ansi.RequestModeSynchronizedOutput +
 			ansi.RequestModeUnicodeCore)
+		p.probeWidth()
 	}
 
 	// Initialize the program.
@@ -1488,6 +1499,13 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 			case <-p.ctx.Done():
 			}
 		}()
+	}
+
+	// Lay out text the way the renderer measures it, until the terminal says
+	// how it does.
+	if p.ownsTerminal() {
+		defer uv.SetDefaultWidthMethod(uv.DefaultWidthMethod())
+		uv.SetDefaultWidthMethod(ansi.WcWidth)
 	}
 
 	// Render the initial view.

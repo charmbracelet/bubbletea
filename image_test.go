@@ -657,6 +657,12 @@ func (f *imageTerminal) Write(b []byte) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.out.Write(b)
+	n := len(b)
+	if probe := []byte("\x1b[?7h\x1b[c"); bytes.Contains(b, probe) {
+		// Answer the width probe first, as a real terminal does.
+		_, _ = io.WriteString(f.input, "\x1b[5;1R\x1b[5;6R\x1b[5;2R\x1b[5;5R\x1b[?1;2c")
+		b = bytes.Replace(b, probe, nil, 1)
+	}
 	if bytes.Contains(b, []byte("\x1b[16t")) {
 		switch {
 		case !f.sent:
@@ -669,7 +675,7 @@ func (f *imageTerminal) Write(b []byte) (int, error) {
 	} else if f.da1 != "" && bytes.Contains(b, []byte(ansi.RequestPrimaryDeviceAttributes)) {
 		_, _ = io.WriteString(f.input, f.da1)
 	}
-	return len(b), nil
+	return n, nil
 }
 
 func (f *imageTerminal) String() string {
