@@ -916,6 +916,7 @@ func reset(s *cursedRenderer) {
 	scr.SetBackspace(s.backspace)
 	scr.SetMapNewline(s.mapnl)
 	scr.SetScrollOptim(runtime.GOOS != "windows") // disable scroll optimization on Windows due to bugs in some terminals
+	scr.SetGraphemeWidth(s.cellbuf.Method == ansi.GraphemeWidth)
 	s.scr = scr
 }
 
@@ -1032,6 +1033,11 @@ func (s *cursedRenderer) setSyncdUpdates(syncd bool) {
 // setWidthMethod implements renderer.
 func (s *cursedRenderer) setWidthMethod(method ansi.Method) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.cellbuf.Method == method {
+		return
+	}
 	if method == ansi.GraphemeWidth {
 		// Turn on Unicode mode (2027) for accurate grapheme width calculation.
 		// This is needed for proper rendering of wide characters and emojis.
@@ -1044,7 +1050,13 @@ func (s *cursedRenderer) setWidthMethod(method ansi.Method) {
 	}
 	s.cellbuf.Method = method
 	s.checked, s.failed = false, -1 // the rows measure differently: check them again
-	s.mu.Unlock()
+	s.scr.SetGraphemeWidth(method == ansi.GraphemeWidth)
+	// What is on screen was measured with the previous method, so draw it again
+	// even if the view is unchanged.
+	if s.lastView != nil {
+		s.scr.Erase()
+		s.pendingErase = true
+	}
 }
 
 // insertAbove implements renderer.
