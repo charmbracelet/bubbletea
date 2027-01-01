@@ -1098,14 +1098,17 @@ func (s *cursedRenderer) insertAbove(str string) error {
 	for i, line := range lines {
 		// Write tabs as spaces, as in a view, so their columns can be counted.
 		// Tabs after the last text show nothing, but as spaces they could wrap.
-		line = expandTabs(trimTabs(line, s.cellbuf.Method), s.cellbuf.Method)
-		lines[i] = line
+		if strings.Contains(line, "\t") {
+			line = expandTabs(trimTabs(line, s.cellbuf.Method), s.cellbuf.Method)
+			lines[i] = line
+		}
 		// Count the rows the terminal uses for the line, measured with the
 		// active width method (#1802); a wide character that does not fit in
 		// the last column wraps early, so the total width alone under-counts.
 		// Hardwrap starts a new row for a control character after a full row,
-		// but the terminal doesn't, so count without them.
-		if w > 0 {
+		// but the terminal doesn't, so count without them. A line is never wider
+		// than its number of bytes, so most don't need counting.
+		if w > 0 && len(line) > w {
 			text := strings.Map(func(r rune) rune {
 				if r < 0x20 || r == 0x7f {
 					return -1

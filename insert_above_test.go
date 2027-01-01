@@ -2,11 +2,36 @@ package tea
 
 import (
 	"bytes"
+	"io"
 	"strings"
 	"testing"
 
 	"github.com/charmbracelet/colorprofile"
 )
+
+func BenchmarkCursedRenderer_insertAbove(b *testing.B) {
+	for _, tc := range []struct{ name, line string }{
+		{"plain", "Downloaded 24 of 32 files (75%)"},
+		{"styled", "Downloaded \x1b[32m24\x1b[0m of 32 files (75%)"},
+		{"tabs", "Downloaded\t24 of 32 files\t75%\t"},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			r := newCursedRenderer(io.Discard, []string{"TERM=xterm-256color"}, 80, 24)
+			r.setColorProfile(colorprofile.TrueColor)
+			r.start()
+			r.render(NewView("Downloading..."))
+			if _, err := r.flush(false); err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := r.insertAbove(tc.line); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
 
 // Println is documented to print nothing on the alt screen. See #1384.
 func TestCursedRenderer_insertAboveAltScreen(t *testing.T) {
