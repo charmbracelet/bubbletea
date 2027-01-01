@@ -393,7 +393,7 @@ func (s *cursedRenderer) flushLocked(closing bool) (bool, error) {
 
 	view := s.view
 	frameArea := uv.Rect(0, 0, s.width, s.height)
-	if len(view.Content) == 0 {
+	if len(view.Content) == 0 && len(view.Images) == 0 {
 		// If the component is nil, we should clear the screen buffer.
 		frameArea.Max.Y = 0
 	}
@@ -501,6 +501,12 @@ func (s *cursedRenderer) flushLocked(closing bool) (bool, error) {
 			if row != s.rows[y] || imageCellRows[y] {
 				s.cellbuf.TouchLine(0, y, w)
 				uv.NewStyledString(row).Draw(cells, uv.Rect(0, y, w, 1))
+			}
+		}
+		for y := range imageCellRows {
+			if y >= len(rows) && y < s.cellbuf.Height() {
+				s.cellbuf.TouchLine(0, y, w)
+				uv.NewStyledString("").Draw(cells, uv.Rect(0, y, w, 1))
 			}
 		}
 	} else {
