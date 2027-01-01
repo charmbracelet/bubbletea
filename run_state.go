@@ -2,7 +2,6 @@ package tea
 
 import (
 	"context"
-	"runtime/debug"
 	"sync"
 )
 
@@ -23,14 +22,7 @@ type panicTrace struct {
 	stack []byte
 }
 
-// recoverPanic reports a panic of the calling goroutine. It must be deferred.
-func (r *runState) recoverPanic() {
-	if v := recover(); v != nil {
-		r.reportPanic(v, debug.Stack())
-	}
-}
-
-// reportPanic stops the run and leaves the trace for [runState.end] to log. If
+// reportPanic cancels the run and leaves the trace for [runState.end] to log. If
 // the run is over already, it only logs the trace.
 func (r *runState) reportPanic(v any, stack []byte) {
 	r.mu.Lock()
@@ -51,15 +43,15 @@ func (r *runState) reportPanic(v any, stack []byte) {
 	r.cancel()
 }
 
-// end logs the panics of the run. Call it once the terminal is restored, or
-// the traces are lost with the alternate screen.
+// end logs the panics of the run that aren't logged yet. Call it once the
+// terminal is restored, or the traces are lost with the alternate screen.
 func (r *runState) end() {
 	r.mu.Lock()
+	defer r.mu.Unlock() // Run must not return halfway through a trace
 	r.ended = true
-	panics := r.panics
-	r.mu.Unlock()
 
-	for _, p := range panics {
+	for _, p := range r.panics {
 		logPanic(p.value, p.stack, true)
 	}
+	r.panics = nil
 }

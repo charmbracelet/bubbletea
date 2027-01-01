@@ -224,6 +224,9 @@ func (s *cursedRenderer) close(done bool) (err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	// What start wrote goes before the resets, which skip the screen's buffer.
+	_ = s.scr.Flush()
+
 	// Exit the altScreen and show cursor before closing. It's important that
 	// we don't change the [cursedRenderer] altScreen and cursorHidden states
 	// so that we can restore them when we start the renderer again. This is

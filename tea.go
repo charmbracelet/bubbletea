@@ -874,7 +874,7 @@ func (p *Program) handleCommands(cmds chan Cmd) chan struct{} {
 				go func() {
 					// Recover from panics.
 					if !p.disableCatchPanics {
-						defer run.recoverPanic()
+						defer p.recoverCmdPanic(run)
 					}
 
 					msg := cmd() // this can be long.
@@ -1175,7 +1175,7 @@ func (p *Program) sendAndAwait(run *runState, msg Msg) bool {
 // after Quit, and reports whether it did.
 func (p *Program) execSequenceMsg(run *runState, msg sequenceMsg) (stop bool) {
 	if !p.disableCatchPanics {
-		defer run.recoverPanic()
+		defer p.recoverCmdPanic(run)
 	}
 
 	for _, cmd := range msg {
@@ -1216,7 +1216,7 @@ func (p *Program) execBatchMsg(run *runState, msg BatchMsg) bool {
 			defer wg.Done()
 
 			if !p.disableCatchPanics {
-				defer run.recoverPanic()
+				defer p.recoverCmdPanic(run)
 			}
 
 			if p.execCmdMsg(run, cmd()) {
@@ -1364,6 +1364,9 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 			if r := recover(); r != nil {
 				returnErr = fmt.Errorf("%w: %w", ErrProgramKilled, ErrProgramPanic)
 				p.shutdown(true)
+				if p.terminalLent.Load() {
+					_ = p.takeBackTerminal() // the panic ended an Exec command
+				}
 				run.reportPanic(r, debug.Stack())
 			}
 		}()
@@ -1714,6 +1717,30 @@ func (p *Program) shutdown(kill bool) {
 	})
 }
 
+// recoverCmdPanic recovers from a panic of a command of run, and ends the run.
+// It must be deferred.
+func (p *Program) recoverCmdPanic(run *runState) {
+	if v := recover(); v != nil {
+		run.reportPanic(v, debug.Stack())
+		p.shutdownAfterPanic(run)
+	}
+}
+
+// shutdownAfterPanic restores the terminal and logs the panic right away. Run
+// does so as well, but only once Update returns, which it may never do.
+func (p *Program) shutdownAfterPanic(run *runState) {
+	p.runMu.Lock()
+	defer p.runMu.Unlock()
+
+	if p.run != run {
+		return // the program is running again
+	}
+	p.shutdown(true)
+	if !p.terminalLent.Load() {
+		run.end()
+	}
+}
+
 // logPanic prints a panic and its stack trace.
 func logPanic(r any, trace []byte, restoring bool) {
 	// We use "\r\n" to ensure the output is formatted even when restoring the
@@ -1800,7 +1827,14 @@ func (p *Program) takeBackTerminal() error {
 	defer p.runMu.Unlock()
 
 	if p.ctx.Err() != nil {
-		return nil
+		// The other process is gone, but may have been killed before it could
+		// clean up. Turn the modes of the view on, so that closing turns them
+		// off.
+		if p.renderer != nil {
+			p.renderer.start()
+			p.keepWriteErr(p.renderer.close(false))
+		}
+		return p.restoreInput()
 	}
 	return p.RestoreTerminal()
 }
@@ -1954,6 +1988,7 @@ func (p *Program) flushFrame() (drew, ok bool) {
 			if r := recover(); r != nil {
 				ok = false
 				p.run.reportPanic(r, debug.Stack())
+				go p.shutdownAfterPanic(p.run) // it waits for this goroutine
 			}
 		}()
 	}
