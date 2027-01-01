@@ -3,6 +3,7 @@ package tea
 import (
 	"bytes"
 	"image/color"
+	"runtime"
 	"testing"
 
 	"github.com/charmbracelet/colorprofile"
@@ -156,7 +157,7 @@ func TestViewModel(t *testing.T) {
 			if _, err := p.Run(); err != nil {
 				t.Fatal(err)
 			}
-			golden.RequireEqual(t, buf.Bytes())
+			requireGolden(t, buf.Bytes())
 		})
 	}
 }
@@ -204,7 +205,7 @@ func TestClearMsg(t *testing.T) {
 			if _, err := p.Run(); err != nil {
 				t.Fatal(err)
 			}
-			golden.RequireEqual(t, buf.Bytes())
+			requireGolden(t, buf.Bytes())
 		})
 	}
 }
@@ -229,4 +230,15 @@ func TestIsPlausibleWindowSize(t *testing.T) {
 			t.Errorf("isPlausibleWindowSize(%d, %d) = %v, want %v", tt.w, tt.h, got, tt.want)
 		}
 	}
+}
+
+// requireGolden compares out with the golden file of the test. On Windows, the
+// golden package changes the line breaks of the file, in case Git did when it
+// checked it out, but not those of the output, so do the same to these.
+func requireGolden(tb testing.TB, out []byte) {
+	tb.Helper()
+	if runtime.GOOS == "windows" {
+		out = bytes.ReplaceAll(out, []byte("\r\n"), []byte("\n"))
+	}
+	golden.RequireEqual(tb, out)
 }
