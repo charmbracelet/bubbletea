@@ -357,3 +357,15 @@ func OpenTTY() (*os.File, *os.File, error) {
 	}
 	return in, out, nil
 }
+
+// closeOpenedTTY closes the TTY files Run opened via OpenTTY and clears
+// references to ttyIn so a subsequent Run opens a fresh TTY.
+func (p *Program) closeOpenedTTY(ttyIn, ttyOut *os.File) {
+	p.input = nil
+	if p.ttyInput == ttyIn {
+		p.ttyInput = nil
+		p.previousTtyInputState = nil
+	}
+	_ = ttyIn.Close()
+	_ = ttyOut.Close()
+}
