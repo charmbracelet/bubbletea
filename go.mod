@@ -7,8 +7,8 @@ go 1.26.0
 require (
 	charm.land/cvt v1.0.0
 	github.com/charmbracelet/colorprofile v0.4.3
-	github.com/charmbracelet/ultraviolet v0.0.0-20261229074204-f495e02b24d4
-	github.com/charmbracelet/x/ansi v0.12.3
+	github.com/charmbracelet/ultraviolet v0.0.0-20270101174425-c5a01d595672
+	github.com/charmbracelet/x/ansi v0.12.5-0.20270101173953-a2924911460b
 	github.com/charmbracelet/x/exp/golden v0.1.0
 	github.com/charmbracelet/x/term v0.2.2
 	github.com/lucasb-eyer/go-colorful v1.5.0

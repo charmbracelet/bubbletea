@@ -23,6 +23,8 @@ type cursedRenderer struct {
 	buf           bytes.Buffer // updates buffer to be flushed to [w]
 	scr           *uv.TerminalRenderer
 	cellbuf       uv.ScreenBuffer
+	widthKnown    bool // cellbuf.Method is how the terminal measures text, not a guess
+	unicodeCore   bool // mode 2027 is on
 	lastView      *View
 	env           []string
 	term          string // the terminal type $TERM
@@ -142,8 +144,8 @@ func (s *cursedRenderer) start() {
 	// starting the renderer again after it was stopped.
 	s.starting = true
 
-	// close disables Unicode mode; restore it for negotiated grapheme widths.
-	if s.cellbuf.Method == ansi.GraphemeWidth {
+	// close disables Unicode mode.
+	if s.unicodeCore {
 		_, _ = s.scr.WriteString(ansi.SetModeUnicodeCore)
 	}
 
@@ -321,7 +323,7 @@ func (s *cursedRenderer) close(done bool) (err error) {
 		// and terminals drop it when the process exits.
 	}
 
-	if s.cellbuf.Method == ansi.GraphemeWidth {
+	if s.unicodeCore {
 		// Make sure to turn off Unicode mode (2027)
 		_, _ = s.scr.WriteString(ansi.ResetModeUnicodeCore)
 	}
@@ -916,8 +918,8 @@ func reset(s *cursedRenderer) {
 	scr.SetBackspace(s.backspace)
 	scr.SetMapNewline(s.mapnl)
 	scr.SetScrollOptim(runtime.GOOS != "windows") // disable scroll optimization on Windows due to bugs in some terminals
-	scr.SetGraphemeWidth(s.cellbuf.Method == ansi.GraphemeWidth)
 	s.scr = scr
+	s.applyWidthMethod()
 }
 
 // setColorProfile implements renderer.
@@ -1030,33 +1032,43 @@ func (s *cursedRenderer) setSyncdUpdates(syncd bool) {
 	s.mu.Unlock()
 }
 
+// enableUnicodeCore implements renderer.
+func (s *cursedRenderer) enableUnicodeCore() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if !s.unicodeCore {
+		s.unicodeCore = true
+		_, _ = s.scr.WriteString(ansi.SetModeUnicodeCore)
+	}
+}
+
 // setWidthMethod implements renderer.
 func (s *cursedRenderer) setWidthMethod(method ansi.Method) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.cellbuf.Method == method {
+	changed := s.cellbuf.Method != method
+	s.cellbuf.Method = method
+	s.widthKnown = true
+	s.applyWidthMethod()
+	if !changed {
 		return
 	}
-	if method == ansi.GraphemeWidth {
-		// Turn on Unicode mode (2027) for accurate grapheme width calculation.
-		// This is needed for proper rendering of wide characters and emojis.
-		_, _ = s.scr.WriteString(ansi.SetModeUnicodeCore)
-	} else if s.cellbuf.Method == ansi.GraphemeWidth {
-		// Turn off Unicode mode if we're switching away from grapheme width
-		// calculation to avoid issues with some terminals that might still be
-		// in Unicode mode and render characters incorrectly.
-		_, _ = s.scr.WriteString(ansi.ResetModeUnicodeCore)
-	}
-	s.cellbuf.Method = method
 	s.checked, s.failed = false, -1 // the rows measure differently: check them again
-	s.scr.SetGraphemeWidth(method == ansi.GraphemeWidth)
 	// What is on screen was measured with the previous method, so draw it again
 	// even if the view is unchanged.
 	if s.lastView != nil {
 		s.scr.Erase()
 		s.pendingErase = true
 	}
+}
+
+// applyWidthMethod tells the screen how the terminal measures text, and whether
+// that is certain: if not, it guards against rows that turn out wider.
+func (s *cursedRenderer) applyWidthMethod() {
+	s.scr.SetGraphemeWidth(s.widthKnown)
+	s.scr.SetWidthMethod(s.cellbuf.Method)
 }
 
 // insertAbove implements renderer.

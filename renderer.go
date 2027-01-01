@@ -44,7 +44,10 @@ type renderer interface {
 	// setSyncdUpdates sets whether to use synchronized updates.
 	setSyncdUpdates(bool)
 
-	// setWidthMethod sets the method for calculating the width of the terminal.
+	// enableUnicodeCore turns on grapheme clustering (mode 2027).
+	enableUnicodeCore()
+
+	// setWidthMethod sets how the terminal measures text.
 	setWidthMethod(ansi.Method)
 
 	// resize notify the renderer of a terminal resize.

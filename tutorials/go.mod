@@ -7,8 +7,8 @@ require charm.land/bubbletea/v2 v2.0.0-00010101000000-000000000000
 require (
 	github.com/bits-and-blooms/bitset v1.30.1 // indirect
 	github.com/charmbracelet/colorprofile v0.4.3 // indirect
-	github.com/charmbracelet/ultraviolet v0.0.0-20261229074204-f495e02b24d4 // indirect
-	github.com/charmbracelet/x/ansi v0.12.3 // indirect
+	github.com/charmbracelet/ultraviolet v0.0.0-20270101174425-c5a01d595672 // indirect
+	github.com/charmbracelet/x/ansi v0.12.5-0.20270101173953-a2924911460b // indirect
 	github.com/charmbracelet/x/term v0.2.2 // indirect
 	github.com/charmbracelet/x/termios v0.1.1 // indirect
 	github.com/charmbracelet/x/windows v0.2.2 // indirect
