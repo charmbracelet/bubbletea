@@ -1334,7 +1334,7 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 	if p.disableInput {
 		p.input = nil
 	} else if p.input == nil {
-		p.input = os.Stdin
+		in := os.Stdin
 		// WebAssembly uses runtime-managed stdin without a TTY to open.
 		if ttySupported && !term.IsTerminal(os.Stdin.Fd()) {
 			ttyIn, ttyOut, err := OpenTTY()
@@ -1346,8 +1346,9 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 			// CONOUT$ handles). Clear references to ttyIn so a subsequent Run
 			// opens a fresh TTY instead of reusing the closed file.
 			defer p.closeOpenedTTY(ttyIn, ttyOut)
-			p.input = ttyIn
+			in = ttyIn
 		}
+		p.input = in
 	}
 
 	// Handle signals.
