@@ -62,7 +62,7 @@ func TestCursedRenderer_programStatus(t *testing.T) {
 	done := &ProgramStatus{State: ProgramStateDone, App: "tea"}
 	step("done", done)
 	out.Reset()
-	if err := r.close(); err != nil {
+	if err := r.close(false); err != nil {
 		t.Fatal(err)
 	}
 	if got := out.String(); strings.Contains(got, "7501") {
@@ -115,7 +115,7 @@ func TestCursedRenderer_programStatusClose(t *testing.T) {
 			}
 
 			out.Reset()
-			if err := r.close(); err != nil {
+			if err := r.close(false); err != nil {
 				t.Fatal(err)
 			}
 			if got := out.String(); strings.Contains(got, "7501") != (tc.clear != "") || !strings.Contains(got, tc.clear) {

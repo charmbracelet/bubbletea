@@ -36,7 +36,7 @@ func (nilRenderer) flush(bool) (bool, error) { return false, nil }
 func (nilRenderer) changed() bool { return false }
 
 // close implements the Renderer interface.
-func (nilRenderer) close() error { return nil }
+func (nilRenderer) close(bool) error { return nil }
 
 // render implements the Renderer interface.
 func (nilRenderer) render(View) {}

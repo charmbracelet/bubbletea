@@ -220,7 +220,7 @@ func (s *cursedRenderer) start() {
 }
 
 // close implements renderer.
-func (s *cursedRenderer) close() (err error) {
+func (s *cursedRenderer) close(done bool) (err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -251,6 +251,14 @@ func (s *cursedRenderer) close() (err error) {
 		// we're in alt screen mode or not to avoid leaving the cursor in the
 		// middle in terminals that don't support alt screen mode.
 		s.scr.MoveTo(0, s.cellbuf.Height()-1)
+		// Without the alt screen, the last frame stays once the program is
+		// done. If its last line has text, keep that too and go below it.
+		if done && !lv.AltScreen {
+			if !blankLine(s.cellbuf.Line(s.cellbuf.Height() - 1)) {
+				_, _ = s.scr.WriteString("\r\n")
+			}
+			s.scr.SetPosition(0, 0) // another Run draws below this frame
+		}
 		// Clear the bottom line regardless of the mode to keep the prompt line clean.
 		_, _ = s.scr.WriteString(ansi.EraseScreenBelow)
 		_ = s.scr.Flush() // we need to flush to write the cursor movement
@@ -1353,6 +1361,16 @@ func trimTabs(line string, method ansi.Method) string {
 		}
 	}
 	return line[:end] + tail.String()
+}
+
+// blankLine reports whether nothing is drawn on a line.
+func blankLine(line uv.Line) bool {
+	for i := range line {
+		if !line[i].Equal(&uv.EmptyCell) {
+			return false
+		}
+	}
+	return true
 }
 
 func viewEquals(a, b *View) bool {

@@ -95,7 +95,7 @@ func TestCursedRenderer_programResume(t *testing.T) {
 	// Closing the renderer, as on exit, suspend, or exec, keeps the record.
 	step("before close", &nvim)
 	out.Reset()
-	if err := r.close(); err != nil {
+	if err := r.close(false); err != nil {
 		t.Fatal(err)
 	}
 	expect("close", resumeReports(t, out.String()))
