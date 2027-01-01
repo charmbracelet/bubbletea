@@ -1056,6 +1056,12 @@ func (s *cursedRenderer) insertAbove(str string) error {
 		}
 	}
 
+	// There is nothing above a view on the alt screen: writing there would
+	// only overwrite it.
+	if s.lastView != nil && s.lastView.AltScreen {
+		return nil
+	}
+
 	if s.profile != colorprofile.TrueColor {
 		// Views are downsampled when they're drawn, but this is written as is.
 		var conv strings.Builder
@@ -1078,7 +1084,11 @@ func (s *cursedRenderer) insertAbove(str string) error {
 
 	lines := strings.Split(str, "\n")
 	offset := len(lines)
-	for _, line := range lines {
+	for i, line := range lines {
+		// Write tabs as spaces, as in a view, so their columns can be counted.
+		// Tabs after the last text show nothing, but as spaces they could wrap.
+		line = expandTabs(trimTabs(line, s.cellbuf.Method), s.cellbuf.Method)
+		lines[i] = line
 		// Count the rows the terminal uses for the line, measured with the
 		// active width method (#1802); a wide character that does not fit in
 		// the last column wraps early, so the total width alone under-counts.
@@ -1100,7 +1110,7 @@ func (s *cursedRenderer) insertAbove(str string) error {
 	// screen with it. Then the frame is erased instead, the lines are written
 	// where it was, and it's drawn again below them, so the lines that don't
 	// fit above it go into the scrollback.
-	redraw := offset+h > s.height && (s.lastView == nil || !s.lastView.AltScreen)
+	redraw := offset+h > s.height
 
 	sb.WriteByte('\r')
 	if redraw {
@@ -1321,6 +1331,25 @@ func expandTabs(str string, method ansi.Method) string {
 	}
 	b.WriteString(str[start:])
 	return b.String()
+}
+
+// trimTabs removes the tabs after the last text in line, and keeps the escape
+// sequences between them.
+func trimTabs(line string, method ansi.Method) string {
+	var tail strings.Builder
+	var state byte
+	var end int // the end of the last text
+	for i := 0; i < len(line); {
+		seq, width, n, newState := method.DecodeSequenceInString(line[i:], state, nil)
+		i, state = i+n, newState
+		if width > 0 {
+			end = i
+			tail.Reset()
+		} else if seq != "\t" {
+			tail.WriteString(seq)
+		}
+	}
+	return line[:end] + tail.String()
 }
 
 func viewEquals(a, b *View) bool {
