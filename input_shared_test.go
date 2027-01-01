@@ -120,7 +120,9 @@ func TestReleaseTerminalKeepsInput(t *testing.T) {
 	if err := p.ReleaseTerminal(); err != nil {
 		t.Fatal(err)
 	}
-	_, _ = io.WriteString(pw, "b")
+	// The program may not be reading, in which case the pipe takes this only
+	// once the terminal is restored.
+	go io.WriteString(pw, "b") //nolint:errcheck
 	if err := p.RestoreTerminal(); err != nil {
 		t.Fatal(err)
 	}
