@@ -474,3 +474,19 @@ func TestProgramClosesClickableNotifications(t *testing.T) {
 		t.Errorf("got %d close requests, want 1", n)
 	}
 }
+
+func TestProgramClickedNotificationNotClosed(t *testing.T) {
+	t.Parallel()
+	clicked := func() Msg { return NotificationClickedMsg{ID: "job-7"} }
+	out := runNotifyProgram(t, []string{"TERM=xterm-kitty"},
+		SendNotification(Notification{Title: "Done", ID: "job-7"}),
+		SendNotification(Notification{Title: "Other", ID: "job-8"}),
+		clicked,
+	)
+	if strings.Contains(out, "\x1b]99;i=job-7:p=close;\a") {
+		t.Errorf("clicked notification job-7 was closed again on exit; output %q", out)
+	}
+	if !strings.Contains(out, "\x1b]99;i=job-8:p=close;\a") {
+		t.Errorf("unclicked notification job-8 was not closed on exit; output %q", out)
+	}
+}
