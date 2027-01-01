@@ -1011,6 +1011,9 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 			case BlurMsg:
 				p.focusKnown, p.focused = true, false
 
+			case NotificationClickedMsg:
+				p.forgetClickableNotification(msg.ID)
+
 			case readPrimaryClipboardMsg:
 				p.executeQuery(ansi.RequestPrimaryClipboard)
 

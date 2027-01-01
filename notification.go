@@ -632,6 +632,18 @@ func (p *Program) notify(n Notification) {
 	}
 }
 
+// forgetClickableNotification stops tracking id once the user has clicked
+// it: the terminal has already dismissed it, so there is nothing to close
+// when the program lets go of the terminal, and keeping the ID would grow
+// the list without bound in a long-running program.
+func (p *Program) forgetClickableNotification(id string) {
+	p.notifyMu.Lock()
+	defer p.notifyMu.Unlock()
+	p.notifyClickable = slices.DeleteFunc(p.notifyClickable, func(s string) bool {
+		return s == id
+	})
+}
+
 // closeClickableNotifications closes the notifications that would report a
 // click. It's called before the program lets go of the terminal, because a
 // click report arriving after that would be typed into the shell or into the
