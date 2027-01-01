@@ -87,6 +87,80 @@ func TestCursedRendererResumeRestoresUnicodeMode(t *testing.T) {
 	}
 }
 
+// The terminal's answer about Unicode mode can arrive after the first frame.
+// That frame was measured one rune at a time, so it has to be drawn again even
+// if the view stays the same. See #1777.
+func TestCursedRendererRedrawsWhenWidthMethodChanges(t *testing.T) {
+	t.Parallel()
+	const text = "हिन्दी भाषा" // 10 cells by rune, 5 by grapheme
+	var out bytes.Buffer
+	r := newCursedRenderer(&out, []string{"TERM=xterm-256color"}, 8, 2)
+	r.start()
+	v := NewView(text)
+	v.AltScreen = true
+	draw := func() string {
+		t.Helper()
+		out.Reset()
+		r.render(v)
+		if _, err := r.flush(false); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+
+	if got := draw(); strings.Contains(got, text) {
+		t.Fatalf("text should not fit when measured by rune; output %q", got)
+	}
+	r.setWidthMethod(ansi.GraphemeWidth)
+	if got := draw(); !strings.Contains(got, text) {
+		t.Fatalf("unchanged view was not drawn again with grapheme widths; output %q", got)
+	}
+	r.setWidthMethod(ansi.GraphemeWidth)
+	if got := draw(); got != "" {
+		t.Fatalf("setting the same width method again drew %q, want nothing", got)
+	}
+}
+
+// Autowrap is only turned off for rows the terminal may measure differently.
+// Once grapheme widths are negotiated there are none, and turning it off can
+// put a combining mark in the last column on the wrong character.
+func TestCursedRendererKeepsAutowrapWithGraphemeWidth(t *testing.T) {
+	t.Parallel()
+	var out bytes.Buffer
+	r := newCursedRenderer(&out, []string{"TERM=xterm-256color"}, 20, 3)
+	r.start()
+	r.setWidthMethod(ansi.GraphemeWidth)
+	draw := func(s string) string {
+		t.Helper()
+		out.Reset()
+		v := NewView(s)
+		v.AltScreen = true
+		r.render(v)
+		if _, err := r.flush(false); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+
+	for _, tt := range []struct{ name, text string }{
+		{"first frame", "👩‍🚀 one"},
+		{"after a resume", "👩‍🚀 two"},
+	} {
+		got := draw(tt.text)
+		if !strings.Contains(got, "👩‍🚀") {
+			t.Fatalf("%s: text was not drawn; output %q", tt.name, got)
+		}
+		if strings.Contains(got, ansi.ResetModeAutoWrap) {
+			t.Errorf("%s: turned autowrap off; output %q", tt.name, got)
+		}
+		if err := r.close(false); err != nil {
+			t.Fatal(err)
+		}
+		r.reset()
+		r.start()
+	}
+}
+
 func TestCursedRendererSkipsUnchangedView(t *testing.T) {
 	t.Parallel()
 	var out bytes.Buffer
