@@ -1087,6 +1087,12 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 				p.execute(raw)
 
 			case printLineMessage:
+				if p.disableRenderer {
+					// There is no view to print above, so print like any
+					// command line program.
+					p.execute(msg.messageBody + "\n")
+					break
+				}
 				p.keepWriteErr(p.renderer.insertAbove(msg.messageBody))
 
 			case clearScreenMsg:

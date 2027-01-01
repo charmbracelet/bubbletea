@@ -1556,3 +1556,31 @@ func TestTeaMouseCmdDoesNotBlockEventLoop(t *testing.T) {
 		t.Fatal("event loop is blocked while the OnMouse Cmd runs")
 	}
 }
+
+// Println and Printf still reach the output when the renderer is disabled.
+func TestTeaPrintWithoutRenderer(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		cmd  Cmd
+		want string
+	}{
+		{"Println", Println("hello"), "hello\n"},
+		{"Printf", Printf("n=%d", 42), "n=42\n"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var buf bytes.Buffer
+			m := helloQuitModel{init: Sequence(tc.cmd, Quit)}
+			if _, err := NewProgram(m, WithInput(nil), WithOutput(&buf), WithoutRenderer()).Run(); err != nil {
+				t.Fatalf("expected no error, got %v", err)
+			}
+			if got := buf.String(); got != tc.want {
+				t.Fatalf("expected output %q, got %q", tc.want, got)
+			}
+		})
+	}
+}
