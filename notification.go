@@ -296,21 +296,21 @@ const notifyMaxPayload = 2048
 // work because it carries a title.
 func notifyProtocolFromEnv(env uv.Environ) notifyProtocol {
 	termName := strings.ToLower(env.Getenv("TERM"))
-	termProg := env.Getenv("TERM_PROGRAM")
-	lcTerm := env.Getenv("LC_TERMINAL")
+	termProg := strings.ToLower(env.Getenv("TERM_PROGRAM"))
+	lcTerm := strings.ToLower(env.Getenv("LC_TERMINAL"))
 	has := func(key string) bool { return env.Getenv(key) != "" }
 
 	switch {
 	case has("KITTY_WINDOW_ID") || strings.Contains(termName, "kitty"):
 		return notifyOSC99
-	case strings.EqualFold(termProg, "ghostty") || strings.Contains(termName, "ghostty") || has("GHOSTTY_RESOURCES_DIR"),
-		strings.EqualFold(termProg, "wezterm") || has("WEZTERM_EXECUTABLE"),
+	case termProg == "ghostty" || strings.Contains(termName, "ghostty") || has("GHOSTTY_RESOURCES_DIR"),
+		termProg == "wezterm" || has("WEZTERM_EXECUTABLE"),
 		strings.HasPrefix(termName, "foot"),
 		strings.HasPrefix(termName, "rxvt-unicode"),
 		has("VTE_VERSION"),
 		has("WT_SESSION"): // Windows Terminal 1.26+, with allowOSC777 on
 		return notifyOSC777
-	case strings.EqualFold(termProg, "iTerm.app") || strings.EqualFold(lcTerm, "iTerm2"):
+	case termProg == "iterm.app" || lcTerm == "iterm2":
 		return notifyOSC9
 	}
 	return notifyNone
