@@ -1506,24 +1506,20 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 		err = <-p.errs // Drain a leftover error in case eventLoop crashed.
 	}
 
-	killed := p.externalCtx.Err() != nil || p.ctx.Err() != nil || err != nil
-	if killed {
-		if err == nil && p.externalCtx.Err() != nil {
-			// Return also as context error the cancellation of an external context.
-			// This is the context the user knows about and should be able to act on.
-			err = fmt.Errorf("%w: %w", ErrProgramKilled, p.externalCtx.Err())
-		} else if err == nil && p.ctx.Err() != nil {
-			// Return only that the program was killed (not the internal mechanism).
-			// The user does not know or need to care about the internal program context.
-			err = ErrProgramKilled
-		} else {
-			// Return that the program was killed and also the error that caused it.
-			err = fmt.Errorf("%w: %w", ErrProgramKilled, err)
-		}
-	} else {
-		// Graceful shutdown of the program (not killed):
-		// Ensure we rendered the final state of the model.
+	// An interrupted program still draws its last frame, as one that quits.
+	killed := p.externalCtx.Err() != nil || p.ctx.Err() != nil || (err != nil && !errors.Is(err, ErrInterrupted))
+	if !killed {
 		p.render(model)
+	}
+
+	switch {
+	case err != nil:
+		err = fmt.Errorf("%w: %w", ErrProgramKilled, err)
+	case p.externalCtx.Err() != nil:
+		// Return the error of the context the user knows about as well.
+		err = fmt.Errorf("%w: %w", ErrProgramKilled, p.externalCtx.Err())
+	case p.ctx.Err() != nil:
+		err = ErrProgramKilled
 	}
 
 	// Restore terminal state.
