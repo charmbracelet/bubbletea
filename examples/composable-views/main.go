@@ -105,7 +105,7 @@ func (m mainModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		switch m.state {
-		// send KeyMsg to models for handling
+		// update whichever model is focused
 		case spinnerView:
 			m.spinner, cmd = m.spinner.Update(msg)
 			cmds = append(cmds, cmd)
