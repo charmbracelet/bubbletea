@@ -940,13 +940,10 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 				}
 
 			case CapabilityMsg:
-				switch msg.Content {
-				case "RGB", "Tc":
-					if !p.forcedProfile && *p.profile != colorprofile.TrueColor {
-						tc := colorprofile.TrueColor
-						p.profile = &tc
-						go p.Send(ColorProfileMsg{*p.profile})
-					}
+				if reportsTrueColor(msg.Content) && !p.forcedProfile && *p.profile != colorprofile.TrueColor {
+					tc := colorprofile.TrueColor
+					p.profile = &tc
+					go p.Send(ColorProfileMsg{*p.profile})
 				}
 
 			case ModeReportMsg:
