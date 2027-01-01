@@ -353,6 +353,10 @@ for backwards compatibility reasons. However, delve recommends using version 2
 for all new development and some clients may no longer work with version 1.
 For more information, see the [Delve documentation](https://github.com/go-delve/delve/tree/master/Documentation/api).
 
+If you stop the debugger before the program quits, the program can't restore
+the terminal, which may leave the cursor hidden, for example. To fix that, run
+`tput rmcup; reset`.
+
 ### Logging Stuff
 
 You can’t really log to stdout with Bubble Tea because your TUI is busy
