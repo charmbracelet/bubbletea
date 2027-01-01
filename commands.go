@@ -102,10 +102,28 @@ func compactCmds[T ~[]Cmd](cmds []Cmd) Cmd {
 // Every is analogous to Tick in the Elm Architecture.
 func Every(duration time.Duration, fn func(time.Time) Msg) Cmd {
 	return func() Msg {
-		n := time.Now()
-		d := n.Truncate(duration).Add(duration).Sub(n)
-		return fn(<-time.After(d))
+		return fn(<-time.After(untilNextTick(time.Now(), duration)))
 	}
+}
+
+// untilNextTick returns how long it is from now until the clock in now's time
+// zone next reaches a multiple of d. Truncate counts from the zero time in UTC,
+// so the zone's offset is added first; otherwise hourly ticks would land on
+// the half hour in zones such as UTC+05:30.
+func untilNextTick(now time.Time, d time.Duration) time.Duration {
+	_, offset := now.Zone()
+	wall := now.Add(time.Duration(offset) * time.Second)
+	wait := wall.Truncate(d).Add(d).Sub(wall)
+
+	// When the clocks change before the tick, a longer interval would end that
+	// much too early or too late. A shorter one still ends on a multiple of d,
+	// and a time the clock skips comes as soon as it has changed.
+	_, next := now.Add(wait).Zone()
+	change := time.Duration(next-offset) * time.Second
+	if _, zone := now.Add(wait - change).Zone(); d > change.Abs() && zone == next {
+		wait -= change
+	}
+	return wait
 }
 
 // Tick returns a command that ticks independently of the system clock.
