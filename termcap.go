@@ -1,5 +1,10 @@
 package tea
 
+import (
+	"strconv"
+	"strings"
+)
+
 // requestCapabilityMsg is an internal message that requests the terminal to
 // send its Termcap/Terminfo response.
 type requestCapabilityMsg string
@@ -46,4 +51,26 @@ type CapabilityMsg struct {
 // String returns the capability content as a string.
 func (c CapabilityMsg) String() string {
 	return c.Content
+}
+
+// reportsTrueColor reports whether a capability reply says that the terminal
+// has 24-bit colors. "Tc" is a flag. "RGB" can be a flag too, but xterm and
+// WezTerm answer with the number of bits per color, such as "RGB=8" or
+// "RGB=8/8/8", and xterm answers "RGB=-1" when direct color is off.
+func reportsTrueColor(capability string) bool {
+	name, value, hasValue := strings.Cut(capability, "=")
+	switch {
+	case name == "Tc":
+		return true
+	case name != "RGB":
+		return false
+	case !hasValue:
+		return true
+	}
+	for bits := range strings.SplitSeq(value, "/") {
+		if n, err := strconv.Atoi(bits); err != nil || n < 8 { //nolint:mnd
+			return false
+		}
+	}
+	return true
 }

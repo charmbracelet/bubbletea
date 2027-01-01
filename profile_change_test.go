@@ -44,7 +44,7 @@ func (w *profileUpgradeOutput) Write(p []byte) (int, error) {
 // A capability response can arrive after the first frame. The model need not
 // change its RGB-styled content just because the renderer gained true color.
 func TestProgramCapabilityRepaintsColorProfile(t *testing.T) {
-	for _, capability := range []string{"RGB", "Tc"} {
+	for _, capability := range []string{"RGB", "RGB=8", "RGB=8/8/8", "Tc", "Tc=1"} {
 		t.Run(capability, func(t *testing.T) {
 			out := &profileUpgradeOutput{first: make(chan struct{}), upgraded: make(chan struct{})}
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
