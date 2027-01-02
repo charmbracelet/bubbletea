@@ -1857,7 +1857,7 @@ func (p *Program) RestoreTerminal() error {
 		return err
 	}
 	if p.input != nil {
-		if err := p.initInputReader(false); err != nil {
+		if err := p.initInputReader(true); err != nil {
 			return err
 		}
 	}
@@ -1902,6 +1902,10 @@ func (p *Program) Printf(template string, args ...any) {
 
 // startRenderer starts the renderer.
 func (p *Program) startRenderer() {
+	if p.renderer == nil || !p.rendererRunning.CompareAndSwap(false, true) {
+		return
+	}
+
 	framerate := time.Second / time.Duration(p.fps)
 	// Stop ticking after this many frames in a row with nothing to draw. After
 	// only one, a view that changes every other frame would stop and restart
@@ -1914,7 +1918,6 @@ func (p *Program) startRenderer() {
 
 	// Start the renderer.
 	p.renderer.start()
-	p.rendererRunning.Store(true)
 	go func() {
 		defer ticker.Stop()
 

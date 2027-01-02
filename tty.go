@@ -102,8 +102,9 @@ func neverBlocks(r io.Reader) bool {
 // initInputReader (re)commences reading inputs.
 func (p *Program) initInputReader(cancel bool) error {
 	if cancel && p.cancelReader != nil {
-		p.cancelReader.Cancel()
-		p.waitForReadLoop()
+		if p.cancelReader.Cancel() {
+			p.waitForReadLoop()
+		}
 	}
 
 	// Close the reader we are about to replace, otherwise its resources (e.g.
