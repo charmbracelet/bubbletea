@@ -111,19 +111,29 @@ func Every(duration time.Duration, fn func(time.Time) Msg) Cmd {
 // so the zone's offset is added first; otherwise hourly ticks would land on
 // the half hour in zones such as UTC+05:30.
 func untilNextTick(now time.Time, d time.Duration) time.Duration {
-	_, offset := now.Zone()
-	wall := now.Add(time.Duration(offset) * time.Second)
-	wait := wall.Truncate(d).Add(d).Sub(wall)
-
-	// When the clocks change before the tick, a longer interval would end that
-	// much too early or too late. A shorter one still ends on a multiple of d,
-	// and a time the clock skips comes as soon as it has changed.
-	_, next := now.Add(wait).Zone()
-	change := time.Duration(next-offset) * time.Second
-	if _, zone := now.Add(wait - change).Zone(); d > change.Abs() && zone == next {
-		wait -= change
+	if d <= 0 {
+		return d
 	}
-	return wait
+	for current := now; ; {
+		_, offset := current.Zone()
+		wall := current.Add(time.Duration(offset) * time.Second)
+		wallTick := wall.Truncate(d).Add(d)
+		tick := current.Add(wallTick.Sub(wall))
+		_, zoneEnd := current.ZoneBounds()
+		// Older Go versions may return a non-advancing bound at leap-year end.
+		if zoneEnd.IsZero() || !zoneEnd.After(current) || zoneEnd.After(tick) {
+			return tick.Sub(now)
+		}
+
+		_, nextOffset := zoneEnd.Zone()
+		nextWall := zoneEnd.Add(time.Duration(nextOffset) * time.Second)
+		// A clock change can land on a boundary or jump past it. If it falls
+		// back between boundaries, look for the next tick in the repeated time.
+		if !nextWall.Before(wallTick) || nextWall.Equal(nextWall.Truncate(d)) {
+			return zoneEnd.Sub(now)
+		}
+		current = zoneEnd
+	}
 }
 
 // Tick returns a command that ticks independently of the system clock.

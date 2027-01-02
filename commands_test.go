@@ -17,6 +17,19 @@ func TestEvery(t *testing.T) {
 	}
 }
 
+func TestEveryWithNonPositiveInterval(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		for _, interval := range []time.Duration{0, -time.Second} {
+			want := time.Now()
+			got := Every(interval, func(ts time.Time) Msg { return ts })().(time.Time)
+			if !got.Equal(want) || !time.Now().Equal(want) {
+				t.Errorf("Every(%s) fired at %v and returned at %v, want %v", interval, got, time.Now(), want)
+			}
+		}
+	})
+}
+
 func TestTick(t *testing.T) {
 	t.Parallel()
 	expected := "tick"
@@ -180,9 +193,28 @@ func TestEveryAcrossClockChanges(t *testing.T) {
 		{time.Date(2026, 3, 7, 12, 0, 0, 0, havana), 24 * time.Hour, time.Date(2026, 3, 8, 1, 0, 0, 0, havana)},
 		// 1:30 EDT, half an hour before 1:00 EST.
 		{time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC).In(ny), time.Hour, time.Date(2026, 11, 1, 6, 0, 0, 0, time.UTC)},
+		// 1:45 EDT, 45 minutes before the repeated 1:30 EST boundary.
+		{time.Date(2026, 11, 1, 5, 45, 0, 0, time.UTC).In(ny), 90 * time.Minute, time.Date(2026, 11, 1, 6, 30, 0, 0, time.UTC)},
 	} {
 		if got := tc.now.Add(untilNextTick(tc.now, tc.duration)); !got.Equal(tc.want) {
 			t.Errorf("%s after %s: got %s, want %s", tc.duration, tc.now, got, tc.want)
+		}
+	}
+}
+
+func TestEveryAtLeapYearEnd(t *testing.T) {
+	t.Parallel()
+	loc, err := time.LoadLocation("Europe/Warsaw")
+	if err != nil {
+		t.Skip(err)
+	}
+	now := time.Date(2040, 12, 31, 12, 0, 0, 0, time.UTC).In(loc)
+	for _, tc := range []struct{ interval, wait time.Duration }{
+		{time.Hour, time.Hour},
+		{90 * time.Minute, 30 * time.Minute},
+	} {
+		if got := untilNextTick(now, tc.interval); got != tc.wait {
+			t.Errorf("untilNextTick(%v, %v) = %v, want %v", now, tc.interval, got, tc.wait)
 		}
 	}
 }
