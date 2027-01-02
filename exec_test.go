@@ -824,10 +824,32 @@ func TestRestoreTerminalDuringExecDoesNotLeakRendererOrReadLoop(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 
-	// The first readLoop started before takeBackTerminal must also have exited.
-	select {
-	case <-firstReadLoop:
-	case <-time.After(time.Second):
-		t.Fatal("leaked readLoop goroutine still running after Run returned")
+	// On Unix, os.Pipe is cancelable by cancelreader, so the first readLoop
+	// started before takeBackTerminal must also have exited. On Windows,
+	// cancelreader cannot cancel anonymous pipes (only console handles).
+	if runtime.GOOS != "windows" {
+		select {
+		case <-firstReadLoop:
+		case <-time.After(time.Second):
+			t.Fatal("leaked readLoop goroutine still running after Run returned")
+		}
+	}
+}
+
+func TestRestoreTerminalCancelsActiveCancelReader(t *testing.T) {
+	t.Parallel()
+	p := NewProgram(&testExecNoInputModel{}, WithInput(strings.NewReader("")), WithOutput(io.Discard))
+	r := &shutdownInputReader{cancelable: true}
+	p.cancelReader = r
+	p.readLoopDone = make(chan struct{})
+	close(p.readLoopDone)
+
+	if err := p.RestoreTerminal(); err != nil {
+		t.Fatal(err)
+	}
+	defer p.shutdownInput()
+
+	if r.cancels != 1 || r.closes != 1 {
+		t.Fatalf("expected active cancelReader to be canceled and closed once, got cancels=%d closes=%d", r.cancels, r.closes)
 	}
 }
