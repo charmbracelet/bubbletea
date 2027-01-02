@@ -49,6 +49,9 @@ func Notify(title, body string) Cmd {
 //	})
 //	```
 func SendNotification(n Notification) Cmd {
+	// The caller may reuse the icon buffer before the command runs or
+	// while the notification is waiting for a terminal support reply.
+	n.Icon = slices.Clone(n.Icon)
 	return func() Msg {
 		return notificationMsg(n)
 	}
@@ -141,7 +144,8 @@ type Notification struct {
 
 	// Icon is a PNG, JPEG, or GIF image shown with the notification, ideally
 	// 256x256. Only Kitty-style terminals show it; elsewhere it's ignored. It's
-	// sent with every notification, so keep it small.
+	// sent with every notification, so keep it small. [SendNotification]
+	// copies these bytes so the buffer can be reused after the call.
 	//
 	// Example:
 	//
