@@ -17,6 +17,19 @@ func TestEvery(t *testing.T) {
 	}
 }
 
+func TestEveryWithNonPositiveInterval(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		for _, interval := range []time.Duration{0, -time.Second} {
+			want := time.Now()
+			got := Every(interval, func(ts time.Time) Msg { return ts })().(time.Time)
+			if !got.Equal(want) || !time.Now().Equal(want) {
+				t.Errorf("Every(%s) fired at %v and returned at %v, want %v", interval, got, time.Now(), want)
+			}
+		}
+	})
+}
+
 func TestTick(t *testing.T) {
 	t.Parallel()
 	expected := "tick"
