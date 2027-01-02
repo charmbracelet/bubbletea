@@ -56,6 +56,40 @@ func TestCursedRenderer_insertAboveAltScreen(t *testing.T) {
 	}
 }
 
+func TestCursedRenderer_insertAboveKeepsPromptCursor(t *testing.T) {
+	t.Parallel()
+
+	const w, h = 24, 8
+	em := newTestEmulator(w, h)
+	t.Cleanup(func() { _ = em.Close() })
+	r := newCursedRenderer(em, []string{"TERM=xterm-256color"}, w, h)
+	r.start()
+	v := NewView("Messages\n> hello")
+	v.Cursor = NewCursor(7, 1)
+	r.render(v)
+	if _, err := r.flush(false); err != nil {
+		t.Fatal(err)
+	}
+	if c := em.CursorPosition(); c.X != 7 || c.Y != 1 {
+		t.Fatalf("unexpected initial cursor %v", c)
+	}
+	if err := r.insertAbove("log entry"); err != nil {
+		t.Fatal(err)
+	}
+	r.render(v)
+	if _, err := r.flush(false); err != nil {
+		t.Fatal(err)
+	}
+	for y, want := range []string{"log entry", "Messages", "> hello"} {
+		if got := strings.TrimRight(emulatorRow(em, y), " "); got != want {
+			t.Fatalf("row %d: got %q, want %q", y, got, want)
+		}
+	}
+	if c := em.CursorPosition(); c.X != 7 || c.Y != 2 {
+		t.Fatalf("cursor after printing: got %v, want (7,2)", c)
+	}
+}
+
 // A line with tabs that wraps takes more rows than it has characters for.
 func TestCursedRenderer_insertAboveTabs(t *testing.T) {
 	t.Parallel()
