@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/charmbracelet/colorprofile"
@@ -1810,4 +1811,184 @@ func TestTmuxPassthrough(t *testing.T) {
 			t.Error("asked the tmux of another machine")
 		}
 	}
+}
+
+type imageRerunModel struct {
+	init    Cmd
+	support []ImageSupportMsg
+}
+
+func (m *imageRerunModel) Init() Cmd { return m.init }
+
+func (m *imageRerunModel) Update(msg Msg) (Model, Cmd) {
+	if s, ok := msg.(ImageSupportMsg); ok {
+		m.support = append(m.support, s)
+	}
+	return m, nil
+}
+
+func (*imageRerunModel) View() View { return NewView("") }
+
+// An image support timeout started during an earlier Run must be stopped when
+// that run exits and must never leak into a later Run.
+func TestImageQueryTimeoutDoesNotLeakAcrossRuns(t *testing.T) {
+	t.Parallel()
+
+	t.Run("idle second run", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			m := &imageRerunModel{
+				init: Sequence(RequestImageSupport, Quit),
+			}
+			p := NewProgram(m,
+				WithInput(&bytes.Buffer{}),
+				WithOutput(io.Discard),
+				WithEnvironment([]string{"TERM=xterm-256color"}),
+				WithColorProfile(colorprofile.TrueColor),
+				WithoutSignalHandler(),
+			)
+			if _, err := p.Run(); err != nil {
+				t.Fatalf("first Run failed: %v", err)
+			}
+
+			// Second run never requests image support; wait past the first
+			// run's timeout and verify no stale timeout corrupts its state.
+			m.support = nil
+			m.init = Tick(imageQueryTimeout+100*time.Millisecond, func(time.Time) Msg { return QuitMsg{} })
+			if _, err := p.Run(); err != nil {
+				t.Fatalf("second Run failed: %v", err)
+			}
+			if len(m.support) != 0 {
+				t.Fatalf("second Run got unexpected ImageSupportMsg: %+v", m.support)
+			}
+			if p.imgQuery.state != imageQueryIdle {
+				t.Fatalf("second Run imgQuery.state = %v, want imageQueryIdle", p.imgQuery.state)
+			}
+		})
+	})
+
+	t.Run("active second run", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			m := &imageRerunModel{
+				init: Sequence(RequestImageSupport, Quit),
+			}
+			p := NewProgram(m,
+				WithInput(&bytes.Buffer{}),
+				WithOutput(io.Discard),
+				WithEnvironment([]string{"TERM=xterm-256color"}),
+				WithColorProfile(colorprofile.TrueColor),
+				WithoutSignalHandler(),
+			)
+			if _, err := p.Run(); err != nil {
+				t.Fatalf("first Run failed: %v", err)
+			}
+
+			// Start the second run halfway through the first run's timeout
+			// window so the first run's timer, if unstopped, fires before the
+			// second run's terminal replies arrive.
+			time.Sleep(imageQueryTimeout / 2)
+			m.support = nil
+			m.init = RequestImageSupport
+			done := make(chan error, 1)
+			go func() {
+				_, err := p.Run()
+				done <- err
+			}()
+			synctest.Wait()
+
+			// Advance past the first run's timeout, still within the second
+			// run's own timeout window, then answer DA1 with Sixel support.
+			// A stale timeout would have ended the second run's check early
+			// with HalfBlocks and caused the Sixel DA1 reply to be ignored.
+			time.Sleep(imageQueryTimeout/2 + 100*time.Millisecond)
+			p.Send(uv.PrimaryDeviceAttributesEvent{62, 4})
+			synctest.Wait()
+			p.Quit()
+
+			if err := <-done; err != nil {
+				t.Fatalf("second Run failed: %v", err)
+			}
+			if len(m.support) != 1 || m.support[0].Protocol != ImageProtocolSixel {
+				t.Fatalf("second Run ImageSupportMsg = %+v, want single Sixel result", m.support)
+			}
+		})
+	})
+}
+
+// A slow tmux passthrough probe from an earlier Run must not feed its result
+// into a subsequent Run.
+func TestImagePassthroughDoesNotLeakAcrossRuns(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var out safeBuffer
+		firstStarted := make(chan struct{})
+		releaseFirst := make(chan struct{})
+		secondStarted := make(chan struct{})
+		releaseSecond := make(chan struct{})
+
+		var mu sync.Mutex
+		calls := 0
+		m := &imageRerunModel{init: RequestImageSupport}
+		p := NewProgram(m,
+			WithInput(&bytes.Buffer{}),
+			WithOutput(&out),
+			WithEnvironment([]string{"TERM=tmux-256color", "TMUX=/tmp/tmux"}),
+			WithColorProfile(colorprofile.TrueColor),
+			WithoutSignalHandler(),
+		)
+		p.tmuxPassthrough = func(uv.Environ) (bool, bool) {
+			mu.Lock()
+			calls++
+			n := calls
+			mu.Unlock()
+			if n == 1 {
+				close(firstStarted)
+				<-releaseFirst
+				return false, true
+			}
+			close(secondStarted)
+			<-releaseSecond
+			return true, true
+		}
+
+		// Run 1 starts the tmux probe and quits before the probe returns.
+		run1Done := make(chan error, 1)
+		go func() {
+			_, err := p.Run()
+			run1Done <- err
+		}()
+		<-firstStarted
+		synctest.Wait()
+		p.Quit()
+		if err := <-run1Done; err != nil {
+			t.Fatalf("first Run failed: %v", err)
+		}
+
+		// Run 2 starts its own tmux probe.
+		mark := out.Len()
+		run2Done := make(chan error, 1)
+		go func() {
+			_, err := p.Run()
+			run2Done <- err
+		}()
+		<-secondStarted
+		synctest.Wait()
+
+		// Release Run 1's stale probe (allowed=false) while Run 2 is probing.
+		close(releaseFirst)
+		synctest.Wait()
+
+		// Now release Run 2's probe (allowed=true); Run 2 must use passthrough.
+		close(releaseSecond)
+		synctest.Wait()
+		p.Quit()
+		if err := <-run2Done; err != nil {
+			t.Fatalf("second Run failed: %v", err)
+		}
+
+		if got := out.since(mark); !strings.Contains(got, "\x1bPtmux;") {
+			t.Fatalf("second Run did not use tmux passthrough (stale probe from first Run won): %q", got)
+		}
+	})
 }

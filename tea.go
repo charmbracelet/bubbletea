@@ -1047,7 +1047,9 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 				continue
 
 			case imageQueryTimeoutMsg:
-				p.finishImageQuery()
+				if p.imgQuery.state == imageQueryRunning && !p.imgQuery.probing {
+					p.finishImageQuery()
+				}
 				continue
 
 			case uv.KittyGraphicsEvent, uv.PrimaryDeviceAttributesEvent, uv.CellSizeEvent,
@@ -1310,7 +1312,7 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 		p.writeErrMu.Lock()
 		p.writeErr = nil
 		p.writeErrMu.Unlock()
-		p.imgQuery = imageQuery{}
+		p.resetImageQuery()
 		if p.renderer != nil {
 			// A check the last run didn't finish may still hold it.
 			p.renderer.holdModifyOtherKeys(false)
@@ -1489,6 +1491,10 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 			}
 		}()
 	}
+
+	// Stop any pending image support timer when Run exits so it does not
+	// outlive the run or fire during a subsequent Run.
+	defer p.stopImageQueryTimer()
 
 	// Render the initial view.
 	p.render(model)
