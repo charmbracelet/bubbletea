@@ -221,6 +221,34 @@ func BenchmarkNotificationIcon(b *testing.B) {
 	}
 }
 
+func TestSendNotificationKeepsIcon(t *testing.T) {
+	// Reuse the same encoding buffer for two notifications before either
+	// command runs, then reuse it again while the second message is pending.
+	var buf bytes.Buffer
+	buf.WriteString("one")
+	first := SendNotification(Notification{Title: "First", Icon: buf.Bytes()})
+	buf.Reset()
+	buf.WriteString("two")
+	second := SendNotification(Notification{Title: "Second", Icon: buf.Bytes()})()
+	buf.Reset()
+	buf.WriteString("new")
+
+	for _, tc := range []struct {
+		msg  Msg
+		want string
+	}{
+		{first(), "one"},
+		{second, "two"},
+	} {
+		n := Notification(tc.msg.(notificationMsg))
+		got := notificationSequence(notifyOSC99, n, "x", false, nil)
+		want := "p=icon;" + base64.StdEncoding.EncodeToString([]byte(tc.want)) + "\a"
+		if !strings.HasSuffix(got, want) {
+			t.Errorf("%s: got %q, want icon suffix %q", n.Title, got, want)
+		}
+	}
+}
+
 func TestNotificationIconChunks(t *testing.T) {
 	icon := bytes.Repeat([]byte{0xff}, notifyMaxPayload*2+1)
 	got := notificationSequence(notifyOSC99, Notification{Title: "Done", Icon: icon}, "x", false, nil)
