@@ -784,3 +784,50 @@ func TestExecProcessReportsInputError(t *testing.T) {
 		t.Errorf("got error %v, want %v", err, want)
 	}
 }
+
+func TestRestoreTerminalBeforeRunDoesNotPanic(t *testing.T) {
+	t.Parallel()
+	p := NewProgram(&testExecNoInputModel{}, WithInput(nil), WithOutput(io.Discard))
+	if err := p.RestoreTerminal(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRestoreTerminalDuringExecDoesNotLeakRendererOrReadLoop(t *testing.T) {
+	t.Parallel()
+	var out safeBuffer
+	c := newBlockingExecCommand()
+	m := initCmdModel{cmd: Exec(c, func(error) Msg { return QuitMsg{} })}
+	p, result := startExecProgram(t, c, m, WithOutput(&out))
+
+	waitForExec(t, c)
+	if err := p.RestoreTerminal(); err != nil {
+		t.Fatal(err)
+	}
+	firstReadLoop := p.readLoopDone
+
+	// Let Exec complete normally; takeBackTerminal calls RestoreTerminal again.
+	c.end()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("program did not exit")
+	}
+
+	// Unbuffered p.rendererDone must have zero remaining receivers after Run returns.
+	select {
+	case p.rendererDone <- struct{}{}:
+		t.Fatal("leaked renderer goroutine still running after Run returned")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// The first readLoop started before takeBackTerminal must also have exited.
+	select {
+	case <-firstReadLoop:
+	case <-time.After(time.Second):
+		t.Fatal("leaked readLoop goroutine still running after Run returned")
+	}
+}
