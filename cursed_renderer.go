@@ -1083,7 +1083,7 @@ func (s *cursedRenderer) insertAbove(str string) error {
 
 	var sb strings.Builder
 	w, h := s.cellbuf.Width(), s.cellbuf.Height()
-	_, y := s.scr.Position()
+	x, y := s.scr.Position()
 	// Before the first flush, the cell buffer still has the terminal height
 	// rather than the height of the current inline view.
 	if s.lastView == nil && !s.view.AltScreen {
@@ -1160,7 +1160,17 @@ func (s *cursedRenderer) insertAbove(str string) error {
 		sb.WriteString("\r\n")
 	}
 
-	s.scr.SetPosition(0, 0)
+	// An unchanged inline view skips the next flush, so restore its visible cursor now.
+	if !redraw && s.lastView != nil && s.lastView.Cursor != nil {
+		if y > 0 {
+			sb.WriteString(ansi.CursorDown(y))
+		}
+		if x > 0 {
+			sb.WriteString(ansi.CursorForward(x))
+		}
+	} else {
+		s.scr.SetPosition(0, 0)
+	}
 	if redraw {
 		s.scr.Erase()
 		s.pendingErase = true
